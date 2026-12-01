@@ -18,7 +18,10 @@ use ash::vk::{
 use ash::{Device, khr, vk};
 use glam::camera::rh;
 use glam::{Mat4, Vec3};
-use glfw::{ClientApiHint, Glfw, GlfwReceiver, PWindow, WindowEvent, WindowHint, fail_on_errors};
+use glfw::{
+    Action, ClientApiHint, Glfw, GlfwReceiver, Key, PWindow, WindowEvent, WindowHint, WindowMode,
+    fail_on_errors,
+};
 use gpu_allocator::vulkan::Allocator;
 use std::error::Error;
 use std::mem::offset_of;
@@ -60,6 +63,12 @@ pub struct RenderHandler {
     should_recreate_swapchain: bool,
     flight_frame_index: usize,
     assets_loader: AssetsLoader,
+    last_frame_time: f32,
+    camera_pos: Vec3,
+    camera_pitch: f32,
+    camera_yaw: f32,
+    last_mouse_x: f32,
+    last_mouse_y: f32,
 }
 
 impl RenderHandler {
@@ -67,20 +76,24 @@ impl RenderHandler {
         let mut glfw = glfw::init(fail_on_errors!())?;
         glfw.window_hint(WindowHint::Visible(true));
         glfw.window_hint(WindowHint::ClientApi(ClientApiHint::NoApi));
-        let (mut window, event_handle) = glfw
-            .create_window(
+        let (mut window, event_handle) = glfw.with_primary_monitor(|glfw, monitor| {
+            glfw.create_window(
                 MIN_WIDTH,
                 MIN_HEIGHT,
-                "Iron Age",
-                glfw::WindowMode::Windowed,
+                "Flintstone",
+                monitor.map_or(WindowMode::Windowed, |monitor| {
+                    WindowMode::FullScreen(monitor)
+                }),
             )
-            .expect("Failed to create GLFW window.");
+            .expect("Failed to create GLFW window.")
+        });
         window.set_size_limits(Some(MIN_WIDTH), Some(MIN_HEIGHT), None, None);
         window.set_framebuffer_size_polling(true);
         window.set_key_polling(true);
+        window.set_cursor_mode(glfw::CursorMode::Disabled);
 
         let (vulkan, surface, surface_loader) =
-            vulkan_helper::create_vulkan(&window, c"Iron Age", crate::APP_VERSION)?;
+            vulkan_helper::create_vulkan(&window, c"Flintstone", crate::APP_VERSION)?;
         let (phy_dev, phy_dev_props) = vulkan_helper::choose_physical_device(&vulkan)?;
         let (
             device,
@@ -160,6 +173,7 @@ impl RenderHandler {
             device.device_wait_idle().unwrap();
         }
         on_finish.run_callbacks(&device, &mut allocator);
+        let (x, y) = window.get_cursor_pos();
         Ok(Self {
             glfw,
             window,
@@ -194,6 +208,12 @@ impl RenderHandler {
             should_recreate_swapchain: false,
             flight_frame_index: 0,
             assets_loader,
+            last_frame_time: 0.0,
+            camera_pos: Vec3::new(0.0, 1.0, 2.0),
+            camera_pitch: -26.5,
+            camera_yaw: 0.0,
+            last_mouse_x: x as f32,
+            last_mouse_y: y as f32,
         })
     }
 
@@ -226,11 +246,10 @@ impl RenderHandler {
             );
         }
         let model = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0));
-        let view = rh::view::look_at_mat4(
-            Vec3::new(0.0, 1.0, 2.0),
-            Vec3::new(0.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-        );
+        let view_dir = Vec3::new(0.0, 0.0, -1.0)
+            .rotate_x(self.camera_pitch.to_radians())
+            .rotate_y(self.camera_yaw.to_radians());
+        let view = rh::view::look_to_mat4(self.camera_pos, view_dir, Vec3::new(0.0, 1.0, 0.0));
         let proj = rh::proj::vulkan::perspective(
             45.0,
             self.swapchain_extent.width as f32 / self.swapchain_extent.height as f32,
@@ -602,6 +621,9 @@ impl RenderHandler {
     }
 
     pub fn pull_events(&mut self) {
+        let time = self.glfw.get_time() as f32;
+        let delta_time = time - self.last_frame_time;
+        self.last_frame_time = time;
         self.glfw.poll_events();
         for (event_time, event) in glfw::flush_messages(&self.event_handle) {
             dbg!((event_time, &event));
@@ -609,8 +631,45 @@ impl RenderHandler {
                 WindowEvent::FramebufferSize(_width, _height) => {
                     self.should_recreate_swapchain = true;
                 }
+                WindowEvent::Key(key, scancode, action, mods) => match (key, action) {
+                    (Key::Escape, Action::Press) => {
+                        self.window.set_should_close(true);
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
+        let mut m = Vec3::splat(0.0);
+        if self.window.get_key(Key::W) == Action::Press {
+            m += Vec3::new(0.0, 0.0, -1.0);
+        }
+        if self.window.get_key(Key::S) == Action::Press {
+            m += Vec3::new(0.0, 0.0, 1.0);
+        }
+        if self.window.get_key(Key::A) == Action::Press {
+            m += Vec3::new(-1.0, 0.0, 0.0);
+        }
+        if self.window.get_key(Key::D) == Action::Press {
+            m += Vec3::new(1.0, 0.0, 0.0);
+        }
+        if self.window.get_key(Key::LeftShift) == Action::Press {
+            m += Vec3::new(0.0, -1.0, 0.0);
+        }
+        if self.window.get_key(Key::Space) == Action::Press {
+            m += Vec3::new(0.0, 1.0, 0.0);
+        }
+        self.camera_pos +=
+            m.rotate_y(self.camera_yaw.to_radians()).normalize_or_zero() * delta_time * 2.5;
+        let mouse_pos = self.window.get_cursor_pos();
+        let mouse_x = mouse_pos.0 as f32;
+        let mouse_y = mouse_pos.1 as f32;
+        let mouse_motion_x = mouse_x - self.last_mouse_x;
+        let mouse_motion_y = mouse_y - self.last_mouse_y;
+        self.last_mouse_x = mouse_x;
+        self.last_mouse_y = mouse_y;
+
+        self.camera_yaw = (self.camera_yaw - mouse_motion_x * 0.1) % 360.0;
+        self.camera_pitch = (self.camera_pitch - mouse_motion_y * 0.1).clamp(-89.0, 89.0);
     }
 }
