@@ -1,0 +1,23 @@
+[package]
+name = "Flintstone"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+glam = "0.34.3"
+bytemuck = "1.25.2"
+ash = { version = "0.38.0", default-features = false, features = ["debug", "linked", "std"] }
+ash-window = "0.13.0"
+raw-window-handle = "0.6.2"
+glfw = {version = "0.63.0", features = ["vulkan"]}
+include_bytes_aligned = "0.2.0"
+gpu-allocator = "0.28.0"
+byteorder = "1.5.0"
+
+[build-dependencies]
+glam = "0.34.3"
+bytemuck = "1.25.2"
+image = "0.25.10"
+image_dds = "0.7.2"
+byteorder = "1.5.0"
+serde_json = "1.0.151"
