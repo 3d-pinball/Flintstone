@@ -2,3 +2,11 @@ struct Particle {
     float3 pos;
     float radius;
 }
+
+StructuredBuffer<Particle> particles;
+
+[compute]
+[numthread(8, 8, 1)]
+void main(uint3 thread_id: SV_DispatchThreadID) {
+    
+}

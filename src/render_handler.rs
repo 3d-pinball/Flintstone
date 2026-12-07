@@ -12,8 +12,8 @@ use ash::vk::{
     ImageView, IndexType, Offset2D, PhysicalDevice, PhysicalDeviceProperties, PipelineBindPoint,
     PipelineStageFlags, PipelineStageFlags2, PresentInfoKHR, Queue, Rect2D,
     RenderingAttachmentInfo, RenderingInfo, Semaphore, SemaphoreCreateFlags, SemaphoreCreateInfo,
-    ShaderStageFlags, SubmitInfo, SubmitInfo2, SurfaceFormatKHR, SurfaceKHR, SwapchainKHR,
-    Viewport,
+    SemaphoreSubmitInfo, SemaphoreType, SemaphoreTypeCreateInfo, ShaderStageFlags, SubmitFlags,
+    SubmitInfo, SubmitInfo2, SurfaceFormatKHR, SurfaceKHR, SwapchainKHR, Viewport,
 };
 use ash::{Device, khr, vk};
 use glam::camera::rh;
@@ -63,6 +63,7 @@ pub struct RenderHandler {
     should_recreate_swapchain: bool,
     flight_frame_index: usize,
     assets_loader: AssetsLoader,
+    sem_render_timeline: Semaphore,
     last_frame_time: f32,
     camera_pos: Vec3,
     camera_pitch: f32,
@@ -173,6 +174,20 @@ impl RenderHandler {
             device.device_wait_idle().unwrap();
         }
         on_finish.run_callbacks(&device, &mut allocator);
+        let sem_render_timeline = unsafe {
+            device
+                .create_semaphore(
+                    &SemaphoreCreateInfo::default()
+                        .flags(SemaphoreCreateFlags::empty())
+                        .push_next(
+                            &mut SemaphoreTypeCreateInfo::default()
+                                .semaphore_type(SemaphoreType::TIMELINE)
+                                .initial_value(0),
+                        ),
+                    None,
+                )
+                .unwrap()
+        };
         let (x, y) = window.get_cursor_pos();
         Ok(Self {
             glfw,
@@ -208,6 +223,7 @@ impl RenderHandler {
             should_recreate_swapchain: false,
             flight_frame_index: 0,
             assets_loader,
+            sem_render_timeline,
             last_frame_time: 0.0,
             camera_pos: Vec3::new(0.0, 1.0, 2.0),
             camera_pitch: -26.5,
@@ -461,22 +477,22 @@ impl RenderHandler {
                     .image_memory_barriers(&[ImageMemoryBarrier2::default()
                         .src_stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                         .src_access_mask(AccessFlags2::COLOR_ATTACHMENT_WRITE)
-                        .dst_stage_mask(PipelineStageFlags2::BOTTOM_OF_PIPE)
-                        .dst_access_mask(AccessFlags2::empty())
+                        .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                        .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
                         .old_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                        .new_layout(ImageLayout::PRESENT_SRC_KHR)
+                        .new_layout(ImageLayout::GENERAL)
                         .src_queue_family_index(
-                            if self.graphics_queue_family == self.present_queue_family {
+                            if self.graphics_queue_family == self.compute_queue_family {
                                 vk::QUEUE_FAMILY_IGNORED
                             } else {
                                 self.graphics_queue_family
                             },
                         )
                         .dst_queue_family_index(
-                            if self.graphics_queue_family == self.present_queue_family {
+                            if self.graphics_queue_family == self.compute_queue_family {
                                 vk::QUEUE_FAMILY_IGNORED
                             } else {
-                                self.present_queue_family
+                                self.compute_queue_family
                             },
                         )
                         .image(self.swapchain_images[image_index as usize])
@@ -489,35 +505,80 @@ impl RenderHandler {
                                 .layer_count(1),
                         )]),
             );
+
+            // self.device.cmd_pipeline_barrier2(
+            //     self.cmd_bufs[self.flight_frame_index],
+            //     &DependencyInfo::default()
+            //         .dependency_flags(DependencyFlags::empty())
+            //         .image_memory_barriers(&[ImageMemoryBarrier2::default()
+            //             .src_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+            //             .src_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+            //             .dst_stage_mask(PipelineStageFlags2::BOTTOM_OF_PIPE)
+            //             .dst_access_mask(AccessFlags2::empty())
+            //             .old_layout(ImageLayout::GENERAL)
+            //             .new_layout(ImageLayout::PRESENT_SRC_KHR)
+            //             .src_queue_family_index(
+            //                 if self.compute_queue_family == self.present_queue_family {
+            //                     vk::QUEUE_FAMILY_IGNORED
+            //                 } else {
+            //                     self.compute_queue_family
+            //                 },
+            //             )
+            //             .dst_queue_family_index(
+            //                 if self.compute_queue_family == self.present_queue_family {
+            //                     vk::QUEUE_FAMILY_IGNORED
+            //                 } else {
+            //                     self.present_queue_family
+            //                 },
+            //             )
+            //             .image(self.swapchain_images[image_index as usize])
+            //             .subresource_range(
+            //                 ImageSubresourceRange::default()
+            //                     .aspect_mask(ImageAspectFlags::COLOR)
+            //                     .base_mip_level(0)
+            //                     .level_count(1)
+            //                     .base_array_layer(0)
+            //                     .layer_count(1),
+            //             )]),
+            // );
             self.device.end_command_buffer(cmd).unwrap();
             self.device
-                .queue_submit(
+                .queue_submit2(
                     self.graphics_queue,
-                    &[SubmitInfo::default()
-                        .wait_semaphores(&[self.sems_ready_for_render[self.flight_frame_index]])
-                        .wait_dst_stage_mask(&[PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT])
-                        .command_buffers(&[cmd])
-                        .signal_semaphores(&[self.sems_render_complete[image_index as usize]])],
+                    &[SubmitInfo2::default()
+                        .flags(SubmitFlags::empty())
+                        .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
+                            .semaphore(self.sems_ready_for_render[self.flight_frame_index])
+                            .value(0)
+                            .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                            .device_index(0)])
+                        .command_buffer_infos(&[CommandBufferSubmitInfo::default()
+                            .command_buffer(cmd)
+                            .device_mask(0)])
+                        .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
+                            .semaphore(self.sems_render_complete[image_index as usize])
+                            .value(0)
+                            .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)])],
                     self.fences_draw_complete[self.flight_frame_index],
                 )
                 .unwrap();
-        };
-        let result = unsafe {
-            self.swapchain_device.queue_present(
-                self.present_queue,
-                &PresentInfoKHR::default()
-                    .wait_semaphores(&[self.sems_render_complete[image_index as usize]])
-                    .swapchains(&[self.swapchain])
-                    .image_indices(&[image_index]),
-            )
-        };
-        self.flight_frame_index = (self.flight_frame_index + 1) % self.cmd_bufs.len();
-        if result == Err(vk::Result::ERROR_OUT_OF_DATE_KHR)
-            || result.unwrap()
-            || self.should_recreate_swapchain
-        {
-            if let Err(e) = self.recreate_swapchain() {
-                panic!("Failed to recreate swapchain: {:?}", e);
+            let result = unsafe {
+                self.swapchain_device.queue_present(
+                    self.present_queue,
+                    &PresentInfoKHR::default()
+                        .wait_semaphores(&[self.sems_render_complete[image_index as usize]])
+                        .swapchains(&[self.swapchain])
+                        .image_indices(&[image_index]),
+                )
+            };
+            self.flight_frame_index = (self.flight_frame_index + 1) % self.cmd_bufs.len();
+            if result == Err(vk::Result::ERROR_OUT_OF_DATE_KHR)
+                || result.unwrap()
+                || self.should_recreate_swapchain
+            {
+                if let Err(e) = self.recreate_swapchain() {
+                    panic!("Failed to recreate swapchain: {:?}", e);
+                }
             }
         }
     }

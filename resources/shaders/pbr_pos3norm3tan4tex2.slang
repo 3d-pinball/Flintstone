@@ -6,7 +6,7 @@ struct VertexInput {
 };
 
 struct VertexOutput {
-    float4 sv_position : SV_Position;
+    float4 sv_position: SV_Position;
     float3 norm;
     float4 tangent;
     float2 tex;
@@ -56,12 +56,12 @@ ConstantBuffer<float> normal_scale;
 ConstantBuffer<float> occlusion_strength;
 
 [shader("vertex")]
-VertexOutput vertMain(VertexInput input, uint vertex_id : SV_VertexID) {
+VertexOutput vertMain(VertexInput input, uint vertex_id: SV_VertexID) {
     float3 pos = input.pos;
     return VertexOutput(mul(vp, mul(push_data.model, float4(pos, 1.0))), input.normal, input.tangent, input.tex);
 }
 
 [shader("fragment")]
-float4 fragMain(VertexOutput vert) : SV_Target {
+float4 fragMain(VertexOutput vert): SV_Target {
     return texture_color.Sample(vert.tex) * color_factor;
 }

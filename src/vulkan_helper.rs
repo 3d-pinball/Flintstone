@@ -134,6 +134,7 @@ pub fn choose_physical_device(
             || !(features.features.sampler_anisotropy == vk::TRUE
                 && features_vk11.shader_draw_parameters == vk::TRUE
                 && features_vk12.buffer_device_address == vk::TRUE
+                && features_vk12.timeline_semaphore == vk::TRUE
                 && features_vk13.dynamic_rendering == vk::TRUE
                 && features_vk13.synchronization2 == vk::TRUE
                 && features_vk13.inline_uniform_block == vk::TRUE
@@ -283,7 +284,8 @@ pub fn create_device(
                         )
                         .push_next(
                             &mut PhysicalDeviceVulkan12Features::default()
-                                .buffer_device_address(true),
+                                .buffer_device_address(true)
+                                .timeline_semaphore(true),
                         )
                         .push_next(
                             &mut PhysicalDeviceVulkan13Features::default()
@@ -365,7 +367,8 @@ pub fn create_swapchain(
     }
     let mut chosen_format = *surface_formats.get(0).unwrap();
     for format in surface_formats {
-        if format.format == Format::B8G8R8A8_SRGB
+        dbg!(&format);
+        if format.format == Format::R8G8B8A8_UNORM
             && format.color_space == ColorSpaceKHR::SRGB_NONLINEAR
         {
             chosen_format = format;
@@ -414,7 +417,7 @@ pub fn create_swapchain(
                 .image_color_space(chosen_format.color_space)
                 .image_extent(swapchain_extent)
                 .image_array_layers(1)
-                .image_usage(ImageUsageFlags::COLOR_ATTACHMENT)
+                .image_usage(ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::STORAGE) // modified, for compute use
                 .image_sharing_mode(SharingMode::EXCLUSIVE)
                 .pre_transform(surface_capabilities.current_transform)
                 .composite_alpha(CompositeAlphaFlagsKHR::OPAQUE)
