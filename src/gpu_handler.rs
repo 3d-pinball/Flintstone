@@ -24,7 +24,6 @@ use glfw::{
     fail_on_errors,
 };
 use gpu_allocator::vulkan::Allocator;
-use std::error::Error;
 use std::mem::offset_of;
 
 pub const MIN_WIDTH: u32 = 640;
@@ -55,7 +54,6 @@ pub struct GpuHandler {
     cmd_pool_graphics: CommandPool,
     cmd_pool_compute: Option<CommandPool>,
     cmd_pool_present: Option<CommandPool>,
-    cmd_buf_bootstrap: CommandBuffer,
     cmd_bufs_physics: Vec<CommandBuffer>,
     cmd_bufs_render_terrain: Vec<CommandBuffer>,
     cmd_bufs_render_particles: Vec<CommandBuffer>,
@@ -182,7 +180,7 @@ impl GpuHandler {
                         .command_pool(cmd_pool_graphics)
                         .level(CommandBufferLevel::PRIMARY)
                         .command_buffer_count({
-                            let mut count = config.max_flight_frames * 2 + 1;
+                            let mut count = config.max_flight_frames * 2;
                             if compute_queue_family == graphics_queue_family {
                                 count += config.max_flight_frames;
                             }
@@ -196,7 +194,6 @@ impl GpuHandler {
                 )
                 .unwrap()
         };
-        let cmd_buf_bootstrap = cmd_bufs_graphics.pop().unwrap();
         let mut it = cmd_bufs_graphics.into_iter();
         let cmd_bufs_physics = it
             .by_ref()
@@ -320,6 +317,27 @@ impl GpuHandler {
             depth_images.push(image);
             depth_image_views.push(image_view);
         }
+
+        let cmd_pool_bootstrap = unsafe {
+            device
+                .create_command_pool(
+                    &CommandPoolCreateInfo::default()
+                        .flags(CommandPoolCreateFlags::TRANSIENT)
+                        .queue_family_index(graphics_queue_family),
+                    None,
+                )
+                .unwrap()
+        };
+        let cmd_buf_bootstrap = unsafe {
+            device
+                .allocate_command_buffers(
+                    &CommandBufferAllocateInfo::default()
+                        .command_pool(cmd_pool_bootstrap)
+                        .level(CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .unwrap()[0]
+        };
         unsafe {
             device
                 .begin_command_buffer(
@@ -354,6 +372,8 @@ impl GpuHandler {
                 )
                 .unwrap();
             device.device_wait_idle().unwrap();
+            device
+                .destroy_command_pool(cmd_pool_bootstrap, None);
         }
         on_finish.run_callbacks(&device, &mut allocator);
         let (mouse_x, mouse_y) = window.get_cursor_pos();
@@ -382,7 +402,6 @@ impl GpuHandler {
             cmd_pool_graphics,
             cmd_pool_compute,
             cmd_pool_present,
-            cmd_buf_bootstrap,
             cmd_bufs_physics,
             cmd_bufs_render_terrain,
             cmd_bufs_render_particles,
@@ -964,7 +983,9 @@ impl GpuHandler {
                 );
             }
         }
-        //////////
+
+        // TODO
+
         if self.compute_queue_family != self.present_queue_family {
             unsafe {
                 self.device.cmd_pipeline_barrier2(
