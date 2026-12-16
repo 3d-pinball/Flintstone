@@ -73,8 +73,8 @@ pub struct RenderHandler {
 }
 
 impl RenderHandler {
-    pub fn create(config: &ConfigLoader) -> Result<Self, Box<dyn Error>> {
-        let mut glfw = glfw::init(fail_on_errors!())?;
+    pub fn create(config: &ConfigLoader) -> Self{
+        let mut glfw = glfw::init(fail_on_errors!()).unwrap();
         glfw.window_hint(WindowHint::Visible(true));
         glfw.window_hint(WindowHint::ClientApi(ClientApiHint::NoApi));
         let (mut window, event_handle) = glfw.with_primary_monitor(|glfw, monitor| {
@@ -94,15 +94,15 @@ impl RenderHandler {
         window.set_cursor_mode(glfw::CursorMode::Disabled);
 
         let (vulkan, surface, surface_loader) =
-            vulkan_helper::create_vulkan(&window, c"Flintstone", crate::APP_VERSION)?;
-        let (phy_dev, phy_dev_props) = vulkan_helper::choose_physical_device(&vulkan)?;
+            vulkan_helper::create_vulkan(&window, c"Flintstone", crate::APP_VERSION);
+        let (phy_dev, phy_dev_props) = vulkan_helper::choose_physical_device(&vulkan).unwrap();
         let (
             device,
             (graphics_queue, graphics_queue_family),
             (present_queue, present_queue_family),
             _,
             compute,
-        ) = vulkan_helper::create_device(&vulkan, phy_dev, &surface_loader, surface, false, true)?;
+        ) = vulkan_helper::create_device(&vulkan, phy_dev, &surface_loader, surface, false, true).unwrap();
         let (compute_queue, compute_queue_family) = compute.unwrap();
         let (
             swapchain,
@@ -118,26 +118,26 @@ impl RenderHandler {
             &surface_loader,
             surface,
             &window,
-        )?;
+        ).unwrap();
         let (cmd_pool, cmd_bufs, cmd_bootstrap) = vulkan_helper::create_command_buffers(
             &device,
             graphics_queue_family,
             config.max_flight_frames,
-        )?;
+        ).unwrap();
         let (sems_ready_for_render, sems_render_complete, fences_draw_complete) =
             vulkan_helper::create_semaphores(
                 &device,
                 swapchain_images.len() as u32,
                 config.max_flight_frames,
-            )?;
+            ).unwrap();
         let mut allocator =
-            vulkan_helper::create_allocator(vulkan.clone(), device.clone(), phy_dev)?;
+            vulkan_helper::create_allocator(vulkan.clone(), device.clone(), phy_dev).unwrap();
         let (depth_image, depth_image_view) = vulkan_helper::create_depth_image(
             &device,
             &mut allocator,
             swapchain_extent.width,
             swapchain_extent.height,
-        )?;
+        ).unwrap();
         unsafe {
             device
                 .begin_command_buffer(
@@ -189,7 +189,7 @@ impl RenderHandler {
                 .unwrap()
         };
         let (x, y) = window.get_cursor_pos();
-        Ok(Self {
+        Self {
             glfw,
             window,
             event_handle,
@@ -230,7 +230,7 @@ impl RenderHandler {
             camera_yaw: 0.0,
             last_mouse_x: x as f32,
             last_mouse_y: y as f32,
-        })
+        }
     }
 
     pub fn render_world(&mut self, cmd: CommandBuffer) {

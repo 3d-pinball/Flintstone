@@ -27,11 +27,11 @@ pub fn create_vulkan(
     window: &PWindow,
     app_name: &CStr,
     app_version: (u32, u32, u32, u32),
-) -> Result<(ash::Instance, SurfaceKHR, khr::surface::Instance), Box<dyn Error>> {
+) -> (ash::Instance, SurfaceKHR, khr::surface::Instance) {
     let entry = Entry::linked();
-    // dbg!(unsafe { entry.enumerate_instance_extension_properties(None)? });
-    let display_handle = window.display_handle().map_err(|e| e.to_string())?.as_raw();
-    let mut extensions = ash_window::enumerate_required_extensions(display_handle)?.to_vec();
+    // dbg!(unsafe { entry.enumerate_instance_extension_properties(None).unwrap() });
+    let display_handle = window.display_handle().unwrap().as_raw();
+    let mut extensions = ash_window::enumerate_required_extensions(display_handle).unwrap().to_vec();
     extensions.push(vk::EXT_DEBUG_UTILS_NAME.as_ptr());
     let app_info = ApplicationInfo::default()
         .application_name(app_name)
@@ -77,10 +77,10 @@ pub fn create_vulkan(
                         .pfn_user_callback(Some(debug_utils_callback)),
                 ),
                 None,
-            )?
+            ).unwrap()
         }
     } else {
-        unsafe { entry.create_instance(&vk_create_info, None)? }
+        unsafe { entry.create_instance(&vk_create_info, None).unwrap() }
     };
     let surface = unsafe {
         ash_window::create_surface(
@@ -89,10 +89,10 @@ pub fn create_vulkan(
             display_handle,
             window.window_handle().unwrap().as_raw(),
             None,
-        )?
+        ).unwrap()
     };
     let surface_loader = ash::khr::surface::Instance::new(&entry, &vulkan);
-    Ok((vulkan, surface, surface_loader))
+    (vulkan, surface, surface_loader)
 }
 
 unsafe extern "system" fn debug_utils_callback(
@@ -108,12 +108,12 @@ unsafe extern "system" fn debug_utils_callback(
 
 pub fn choose_physical_device(
     vulkan: &ash::Instance,
-) -> Result<(PhysicalDevice, PhysicalDeviceProperties), Box<dyn Error>> {
+) -> (PhysicalDevice, PhysicalDeviceProperties) {
     let mut chosen = None;
     let mut props = PhysicalDeviceProperties2::default();
-    for physical_device in unsafe { vulkan.enumerate_physical_devices()? } {
+    for physical_device in unsafe { vulkan.enumerate_physical_devices().unwrap() } {
         unsafe { vulkan.get_physical_device_properties2(physical_device, &mut props) };
-        let extensions = unsafe { vulkan.enumerate_device_extension_properties(physical_device)? };
+        let extensions = unsafe { vulkan.enumerate_device_extension_properties(physical_device).unwrap() };
         let features_vk10 = PhysicalDeviceFeatures::default();
         let mut features_vk11 = PhysicalDeviceVulkan11Features::default();
         let mut features_vk12 = PhysicalDeviceVulkan12Features::default();
@@ -151,11 +151,10 @@ pub fn choose_physical_device(
                 .unwrap_or(c"Device name error"),
         );
         // dbg!("{:?}", props);
-    }
-    Ok((
-        chosen.ok_or("Failed to found a suitable physical device")?,
+    }(
+        chosen.ok_or("Failed to found a suitable physical device").unwrap(),
         props.properties,
-    ))
+    )
 }
 
 pub fn create_device(
@@ -165,16 +164,15 @@ pub fn create_device(
     surface: SurfaceKHR,
     needs_transfer_queue: bool,
     needs_compute_queue: bool,
-) -> Result<
+) -> 
     (
         Device,
         (Queue, u32),
         (Queue, u32),
         Option<(Queue, u32)>,
         Option<(Queue, u32)>,
-    ),
-    Box<dyn Error>,
-> {
+    )
+{
     let queue_family_props =
         unsafe { vulkan.get_physical_device_queue_family_properties(physical_device) };
     dbg!(&queue_family_props);
@@ -196,7 +194,7 @@ pub fn create_device(
                 physical_device,
                 prop.0 as u32,
                 surface,
-            )?
+            ).unwrap()
         };
         if prop.1.queue_flags.contains(QueueFlags::GRAPHICS) && graphics_index.is_none() {
             let mut graphics_score = 1;
@@ -300,13 +298,13 @@ pub fn create_device(
                 ),
             None,
         )
-    }?;
+    }.unwrap();
     let mut map = HashMap::new();
     for index in v {
         map.insert(index, unsafe { device.get_device_queue(index, 0) });
     }
 
-    Ok((
+    (
         device,
         (
             *map.get(&graphics_queue_family_index).unwrap(),
@@ -332,7 +330,7 @@ pub fn create_device(
         } else {
             None
         },
-    ))
+    )
 }
 
 pub fn create_swapchain(
@@ -342,7 +340,7 @@ pub fn create_swapchain(
     surface_loader: &ash::khr::surface::Instance,
     surface: SurfaceKHR,
     window: &PWindow,
-) -> Result<
+) -> 
     (
         SwapchainKHR,
         khr::swapchain::Device,
@@ -350,24 +348,23 @@ pub fn create_swapchain(
         SurfaceFormatKHR,
         Vec<Image>,
         Vec<ImageView>,
-    ),
-    Box<dyn Error>,
-> {
+    )
+{
     let surface_capabilities = unsafe {
         surface_loader.get_physical_device_surface_capabilities(physical_device, surface)
-    }?;
+    }.unwrap();
     let surface_formats =
-        unsafe { surface_loader.get_physical_device_surface_formats(physical_device, surface) }?;
+        unsafe { surface_loader.get_physical_device_surface_formats(physical_device, surface) }.unwrap();
     let surface_present_modes = unsafe {
         surface_loader.get_physical_device_surface_present_modes(physical_device, surface)
-    }?;
+    }.unwrap();
     let mut min_image_count = u32::min(surface_capabilities.min_image_count + 1, 3);
     if surface_capabilities.max_image_count > 0 {
         min_image_count = u32::min(min_image_count, surface_capabilities.max_image_count);
     }
     let mut chosen_format = *surface_formats.get(0).unwrap();
     for format in surface_formats {
-        dbg!(&format);
+        // dbg!(&format);
         if format.format == Format::R8G8B8A8_UNORM
             && format.color_space == ColorSpaceKHR::SRGB_NONLINEAR
         {
@@ -425,8 +422,8 @@ pub fn create_swapchain(
                 .clipped(true),
             None,
         )
-    }?;
-    let images = unsafe { swapchain_device.get_swapchain_images(swapchain) }?;
+    }.unwrap();
+    let images = unsafe { swapchain_device.get_swapchain_images(swapchain) }.unwrap();
     let mut image_view_create_info = ImageViewCreateInfo::default()
         .flags(ImageViewCreateFlags::empty())
         .view_type(ImageViewType::TYPE_2D)
@@ -443,23 +440,23 @@ pub fn create_swapchain(
     let mut image_views = Vec::new();
     for image in &images {
         image_view_create_info = image_view_create_info.image(*image);
-        image_views.push(unsafe { device.create_image_view(&image_view_create_info, None)? });
+        image_views.push(unsafe { device.create_image_view(&image_view_create_info, None).unwrap() });
     }
-    Ok((
+    (
         swapchain,
         swapchain_device,
         swapchain_extent,
         chosen_format,
         images,
         image_views,
-    ))
+    )
 }
 
 pub fn create_command_buffers(
     device: &Device,
     graphics_queue_family_index: u32,
     max_flight_frames: u32,
-) -> Result<(CommandPool, Vec<CommandBuffer>, CommandBuffer), Box<dyn Error>> {
+) -> (CommandPool, Vec<CommandBuffer>, CommandBuffer) {
     let command_pool = unsafe {
         device.create_command_pool(
             &CommandPoolCreateInfo::default()
@@ -469,7 +466,7 @@ pub fn create_command_buffers(
                 )
                 .queue_family_index(graphics_queue_family_index),
             None,
-        )?
+        ).unwrap()
     };
     let mut command_buffers = unsafe {
         device.allocate_command_buffers(
@@ -477,17 +474,17 @@ pub fn create_command_buffers(
                 .command_pool(command_pool)
                 .level(CommandBufferLevel::PRIMARY)
                 .command_buffer_count(max_flight_frames + 1),
-        )?
+        ).unwrap()
     };
     let command_buffer_bootstrap = command_buffers.pop().unwrap();
-    Ok((command_pool, command_buffers, command_buffer_bootstrap))
+    (command_pool, command_buffers, command_buffer_bootstrap)
 }
 
 pub fn create_semaphores(
     device: &Device,
     swapchain_images_count: u32,
     max_flight_frames: u32,
-) -> Result<(Vec<Semaphore>, Vec<Semaphore>, Vec<Fence>), Box<dyn Error>> {
+) -> (Vec<Semaphore>, Vec<Semaphore>, Vec<Fence>) {
     let mut semaphores_image_ready_for_render = Vec::with_capacity(max_flight_frames as usize);
     let mut semaphores_render_complete = Vec::with_capacity(swapchain_images_count as usize);
     let mut fences_draw_complete = Vec::with_capacity(max_flight_frames as usize);
@@ -496,13 +493,13 @@ pub fn create_semaphores(
             device.create_semaphore(
                 &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
                 None,
-            )?
+            ).unwrap()
         });
         fences_draw_complete.push(unsafe {
             device.create_fence(
                 &FenceCreateInfo::default().flags(FenceCreateFlags::SIGNALED),
                 None,
-            )?
+            ).unwrap()
         });
     }
     for _ in 0..swapchain_images_count {
@@ -510,21 +507,21 @@ pub fn create_semaphores(
             device.create_semaphore(
                 &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
                 None,
-            )?
+            ).unwrap()
         });
     }
-    Ok((
+    (
         semaphores_image_ready_for_render,
         semaphores_render_complete,
         fences_draw_complete,
-    ))
+    )
 }
 
 pub fn create_allocator(
     vulkan: ash::Instance,
     device: Device,
     physical_device: PhysicalDevice,
-) -> Result<Allocator, Box<dyn Error>> {
+) -> Allocator {
     let mut debug_settings = AllocatorDebugSettings::default();
     if cfg!(debug_assertions) {
         debug_settings.log_memory_information = true;
@@ -534,14 +531,14 @@ pub fn create_allocator(
         debug_settings.log_frees = true;
         debug_settings.log_stack_traces = true;
     }
-    Ok(Allocator::new(&AllocatorCreateDesc {
+    Allocator::new(&AllocatorCreateDesc {
         instance: vulkan.clone(),
         device: device.clone(),
         physical_device,
         debug_settings,
         buffer_device_address: true,
         allocation_sizes: AllocationSizes::default(),
-    })?)
+    }).unwrap()
 }
 
 pub fn create_depth_image(
@@ -549,7 +546,7 @@ pub fn create_depth_image(
     allocator: &mut Allocator,
     width: u32,
     height: u32,
-) -> Result<(GpuImage, ImageView), Box<dyn Error>> {
+) -> (GpuImage, ImageView) {
     let image = GpuImage::new(
         device,
         allocator,
@@ -579,9 +576,9 @@ pub fn create_depth_image(
                         .layer_count(1),
                 ),
             None,
-        )?
+        ).unwrap()
     };
-    Ok((image, image_view))
+    (image, image_view)
 }
 
 pub fn create_shader_module(device: &Device, code: &[u32]) -> ShaderModule {

@@ -121,7 +121,7 @@ impl GpuImage {
                     .dependency_flags(DependencyFlags::empty())
                     .image_memory_barriers(&[ImageMemoryBarrier2::default()
                         .src_stage_mask(PipelineStageFlags2::NONE)
-                        .src_access_mask(AccessFlags2::empty())
+                        .src_access_mask(AccessFlags2::NONE)
                         .dst_stage_mask(PipelineStageFlags2::TRANSFER)
                         .dst_access_mask(AccessFlags2::TRANSFER_WRITE)
                         .old_layout(ImageLayout::UNDEFINED)
