@@ -1,31 +1,38 @@
 use crate::config_loader::ConfigLoader;
 use crate::create_shader_module;
 use crate::vulkan_helper::CallbackCollector;
+use crate::wrappers::allocated_buffer::AllocatedBuffer;
 use crate::wrappers::pods::{Pos3Norm3Tan4Tex2, PushDataModelTarget};
 use crate::wrappers::vi_buffer::VIBuffer;
 use crate::wrappers::viewed_image::ViewedImage;
 use crate::wrappers::wrapped_uniform_buffer::WrappedUniformBuffer;
 use ash::Device;
 use ash::vk::{
-    BlendFactor, BlendOp, BorderColor, ColorComponentFlags, CommandBuffer, CompareOp,
-    CullModeFlags, DescriptorImageInfo, DescriptorPool, DescriptorPoolCreateFlags,
-    DescriptorPoolCreateInfo, DescriptorPoolInlineUniformBlockCreateInfo, DescriptorPoolSize,
-    DescriptorSet, DescriptorSetAllocateInfo, DescriptorSetLayout, DescriptorSetLayoutBinding,
+    BlendFactor, BlendOp, BorderColor, BufferUsageFlags, ColorComponentFlags, CommandBuffer,
+    CompareOp, ComputePipelineCreateInfo, CullModeFlags, DescriptorImageInfo, DescriptorPool,
+    DescriptorPoolCreateFlags, DescriptorPoolCreateInfo,
+    DescriptorPoolInlineUniformBlockCreateInfo, DescriptorPoolSize, DescriptorSet,
+    DescriptorSetAllocateInfo, DescriptorSetLayout, DescriptorSetLayoutBinding,
     DescriptorSetLayoutCreateFlags, DescriptorSetLayoutCreateInfo, DescriptorType, DeviceSize,
     DynamicState, Filter, Format, FrontFace, GraphicsPipelineCreateInfo, ImageLayout, LogicOp,
     PhysicalDeviceProperties, Pipeline, PipelineCache, PipelineColorBlendAttachmentState,
-    PipelineColorBlendStateCreateInfo, PipelineDepthStencilStateCreateInfo,
-    PipelineDynamicStateCreateInfo, PipelineInputAssemblyStateCreateInfo, PipelineLayout,
-    PipelineLayoutCreateInfo, PipelineMultisampleStateCreateInfo,
+    PipelineColorBlendStateCreateFlags, PipelineColorBlendStateCreateInfo, PipelineCreateFlags,
+    PipelineDepthStencilStateCreateFlags, PipelineDepthStencilStateCreateInfo,
+    PipelineDynamicStateCreateFlags, PipelineDynamicStateCreateInfo,
+    PipelineInputAssemblyStateCreateFlags, PipelineInputAssemblyStateCreateInfo, PipelineLayout,
+    PipelineLayoutCreateInfo, PipelineMultisampleStateCreateFlags,
+    PipelineMultisampleStateCreateInfo, PipelineRasterizationStateCreateFlags,
     PipelineRasterizationStateCreateInfo, PipelineRenderingCreateInfo,
-    PipelineShaderStageCreateInfo, PipelineVertexInputStateCreateInfo,
-    PipelineViewportStateCreateInfo, PolygonMode, PrimitiveTopology, PushConstantRange,
-    SampleCountFlags, Sampler, SamplerAddressMode, SamplerCreateFlags, SamplerCreateInfo,
-    SamplerMipmapMode, ShaderStageFlags, VertexInputAttributeDescription,
-    VertexInputBindingDescription, VertexInputRate, WriteDescriptorSet,
-    WriteDescriptorSetInlineUniformBlock,
+    PipelineShaderStageCreateFlags, PipelineShaderStageCreateInfo,
+    PipelineVertexInputStateCreateFlags, PipelineVertexInputStateCreateInfo,
+    PipelineViewportStateCreateFlags, PipelineViewportStateCreateInfo, PolygonMode,
+    PrimitiveTopology, PushConstantRange, SampleCountFlags, Sampler, SamplerAddressMode,
+    SamplerCreateFlags, SamplerCreateInfo, SamplerMipmapMode, ShaderStageFlags,
+    VertexInputAttributeDescription, VertexInputBindingDescription, VertexInputRate,
+    WriteDescriptorSet, WriteDescriptorSetInlineUniformBlock,
 };
 use glam::Mat4;
+use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::Allocator;
 use include_bytes_aligned::include_bytes_aligned;
 use std::mem::offset_of;
@@ -33,12 +40,15 @@ use std::mem::offset_of;
 pub struct AssetsLoader {
     pub desc_layout_vp: DescriptorSetLayout,
     pub desc_layout_material: DescriptorSetLayout,
-    pub desc_layout_targets: DescriptorSetLayout,
-    pub pipeline_layout: PipelineLayout,
-    pub pipeline_pbr_pos3norm3tan4tex2: Pipeline,
+    pub desc_layout_compute_vp: DescriptorSetLayout,
+    pub desc_layout_compute_color_depth: DescriptorSetLayout,
+    pub pipeline_layout_pbr: PipelineLayout,
+    pub pipeline_layout_compute_render_particles_to_depth: PipelineLayout,
+    pub pipeline_pbr: Pipeline,
+    pub pipeline_compute_render_particles_to_depth: Pipeline,
     pub sampler: Sampler,
     pub desc_pool: DescriptorPool,
-    pub uniform_bufs: Vec<WrappedUniformBuffer>,
+    pub uniform_bufs_vp: Vec<AllocatedBuffer>,
     pub image_white: ViewedImage,
     pub image_black: ViewedImage,
     pub image_normal_default: ViewedImage,
@@ -47,6 +57,8 @@ pub struct AssetsLoader {
     pub vi_square: VIBuffer,
     pub image_uv: ViewedImage,
     pub desc_material_ground: DescriptorSet,
+    pub desc_uniform_bufs_vp: Vec<DescriptorSet>,
+    pub desc_uniform_bufs_compute_vp: Vec<DescriptorSet>,
 }
 
 impl AssetsLoader {
@@ -129,26 +141,49 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let desc_layout_targets = unsafe {
+        let desc_layout_compute_vp = unsafe {
             device
                 .create_descriptor_set_layout(
                     &DescriptorSetLayoutCreateInfo::default()
                         .flags(DescriptorSetLayoutCreateFlags::empty())
                         .bindings(&[DescriptorSetLayoutBinding::default()
                             .binding(0)
-                            .descriptor_type(DescriptorType::STORAGE_BUFFER)
+                            .descriptor_type(DescriptorType::UNIFORM_BUFFER)
                             .descriptor_count(1)
-                            .stage_flags(ShaderStageFlags::VERTEX)]),
+                            .stage_flags(ShaderStageFlags::COMPUTE)]),
                     None,
                 )
                 .unwrap()
         };
-        let module_pbr_pos3norm3tan4tex2 = create_shader_module!(&device, "pbr_pos3norm3tan4tex2");
-        let pipeline_layout = unsafe {
+        let desc_layout_compute_color_depth = unsafe {
+            device
+                .create_descriptor_set_layout(
+                    &DescriptorSetLayoutCreateInfo::default()
+                        .flags(DescriptorSetLayoutCreateFlags::empty())
+                        .bindings(&[
+                            DescriptorSetLayoutBinding::default()
+                                .binding(0)
+                                .descriptor_type(DescriptorType::STORAGE_IMAGE)
+                                .descriptor_count(1)
+                                .stage_flags(ShaderStageFlags::COMPUTE),
+                            DescriptorSetLayoutBinding::default()
+                                .binding(1)
+                                .descriptor_type(DescriptorType::STORAGE_IMAGE)
+                                .descriptor_count(1)
+                                .stage_flags(ShaderStageFlags::COMPUTE),
+                        ]),
+                    None,
+                )
+                .unwrap()
+        };
+        let module_pbr = create_shader_module!(&device, "pbr");
+        let module_compute_render_particles_to_depth =
+            create_shader_module!(&device, "compute_render_particles_to_depth");
+        let pipeline_layout_pbr = unsafe {
             device
                 .create_pipeline_layout(
                     &PipelineLayoutCreateInfo::default()
-                        .set_layouts(&[desc_layout_vp, desc_layout_material, desc_layout_targets])
+                        .set_layouts(&[desc_layout_vp, desc_layout_material])
                         .push_constant_ranges(&[PushConstantRange::default()
                             .stage_flags(ShaderStageFlags::VERTEX)
                             .offset(0)
@@ -157,23 +192,37 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let pipelines = unsafe {
+        let pipeline_layout_compute_render_particles_to_depth = unsafe {
+            device
+                .create_pipeline_layout(
+                    &PipelineLayoutCreateInfo::default()
+                        .set_layouts(&[desc_layout_compute_vp, desc_layout_compute_color_depth])
+                        .push_constant_ranges(&[]),
+                    None,
+                )
+                .unwrap()
+        };
+        let graphics_pipelines = unsafe {
             device
                 .create_graphics_pipelines(
                     PipelineCache::null(),
                     &[GraphicsPipelineCreateInfo::default()
+                        .flags(PipelineCreateFlags::empty())
                         .stages(&[
                             PipelineShaderStageCreateInfo::default()
+                                .flags(PipelineShaderStageCreateFlags::empty())
                                 .stage(ShaderStageFlags::VERTEX)
-                                .module(module_pbr_pos3norm3tan4tex2)
+                                .module(module_pbr)
                                 .name(c"vertMain"),
                             PipelineShaderStageCreateInfo::default()
+                                .flags(PipelineShaderStageCreateFlags::empty())
                                 .stage(ShaderStageFlags::FRAGMENT)
-                                .module(module_pbr_pos3norm3tan4tex2)
+                                .module(module_pbr)
                                 .name(c"fragMain"),
                         ])
                         .vertex_input_state(
                             &PipelineVertexInputStateCreateInfo::default()
+                                .flags(PipelineVertexInputStateCreateFlags::empty())
                                 .vertex_binding_descriptions(&[
                                     VertexInputBindingDescription::default()
                                         .binding(0)
@@ -205,16 +254,19 @@ impl AssetsLoader {
                         )
                         .input_assembly_state(
                             &PipelineInputAssemblyStateCreateInfo::default()
+                                .flags(PipelineInputAssemblyStateCreateFlags::empty())
                                 .topology(PrimitiveTopology::TRIANGLE_LIST)
                                 .primitive_restart_enable(false),
                         )
                         .viewport_state(
                             &PipelineViewportStateCreateInfo::default()
+                                .flags(PipelineViewportStateCreateFlags::empty())
                                 .viewport_count(1)
                                 .scissor_count(1),
                         )
                         .rasterization_state(
                             &PipelineRasterizationStateCreateInfo::default()
+                                .flags(PipelineRasterizationStateCreateFlags::empty())
                                 .depth_clamp_enable(false)
                                 .rasterizer_discard_enable(false)
                                 .polygon_mode(PolygonMode::FILL)
@@ -225,11 +277,13 @@ impl AssetsLoader {
                         )
                         .multisample_state(
                             &PipelineMultisampleStateCreateInfo::default()
+                                .flags(PipelineMultisampleStateCreateFlags::empty())
                                 .rasterization_samples(SampleCountFlags::TYPE_1)
                                 .sample_shading_enable(false),
                         )
                         .depth_stencil_state(
                             &PipelineDepthStencilStateCreateInfo::default()
+                                .flags(PipelineDepthStencilStateCreateFlags::empty())
                                 .depth_test_enable(true)
                                 .depth_write_enable(true)
                                 .depth_compare_op(CompareOp::LESS)
@@ -238,8 +292,9 @@ impl AssetsLoader {
                         )
                         .color_blend_state(
                             &PipelineColorBlendStateCreateInfo::default()
+                                .flags(PipelineColorBlendStateCreateFlags::empty())
                                 .logic_op_enable(false)
-                                .logic_op(LogicOp::COPY)
+                                .logic_op(LogicOp::CLEAR)
                                 .attachments(&[PipelineColorBlendAttachmentState::default()
                                     .blend_enable(false)
                                     .src_color_blend_factor(BlendFactor::SRC_ALPHA)
@@ -252,9 +307,10 @@ impl AssetsLoader {
                         )
                         .dynamic_state(
                             &PipelineDynamicStateCreateInfo::default()
+                                .flags(PipelineDynamicStateCreateFlags::empty())
                                 .dynamic_states(&[DynamicState::VIEWPORT, DynamicState::SCISSOR]),
                         )
-                        .layout(pipeline_layout)
+                        .layout(pipeline_layout_pbr)
                         .push_next(
                             &mut PipelineRenderingCreateInfo::default()
                                 .color_attachment_formats(&[color_attachment_format])
@@ -264,9 +320,29 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let pipeline_pbr_pos3norm3tan4tex2 = pipelines[0];
+        let pipeline_pbr = graphics_pipelines[0];
+        let compute_pipelines = unsafe {
+            device
+                .create_compute_pipelines(
+                    PipelineCache::null(),
+                    &[ComputePipelineCreateInfo::default()
+                        .flags(PipelineCreateFlags::empty())
+                        .stage(
+                            PipelineShaderStageCreateInfo::default()
+                                .flags(PipelineShaderStageCreateFlags::empty())
+                                .stage(ShaderStageFlags::COMPUTE)
+                                .module(module_compute_render_particles_to_depth)
+                                .name(c"main"),
+                        )
+                        .layout(pipeline_layout_compute_render_particles_to_depth)],
+                    None,
+                )
+                .unwrap()
+        };
+        let pipeline_compute_render_particles_to_depth = compute_pipelines[0];
         unsafe {
-            device.destroy_shader_module(module_pbr_pos3norm3tan4tex2, None);
+            device.destroy_shader_module(module_pbr, None);
+            device.destroy_shader_module(module_compute_render_particles_to_depth, None);
         };
         let sampler = unsafe {
             device
@@ -322,16 +398,15 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let mut uniform_bufs = Vec::with_capacity(config.max_flight_frames as usize);
+        let mut uniform_bufs_vp = Vec::with_capacity(config.max_flight_frames as usize);
         for _ in 0..config.max_flight_frames {
-            uniform_bufs.push(WrappedUniformBuffer::new(
+            uniform_bufs_vp.push(AllocatedBuffer::new(
                 device,
                 allocator,
                 size_of::<Mat4>() as DeviceSize,
-                desc_pool,
-                desc_layout_vp,
-                0,
-                0,
+                BufferUsageFlags::UNIFORM_BUFFER,
+                MemoryLocation::CpuToGpu,
+                true,
                 false,
             ));
         }
@@ -519,6 +594,27 @@ impl AssetsLoader {
                 )
                 .unwrap()[0]
         };
+        let desc_uniform_bufs_vp = unsafe {
+            device
+                .allocate_descriptor_sets(
+                    &DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(&vec![desc_layout_vp; config.max_flight_frames as usize]),
+                )
+                .unwrap()
+        };
+        let desc_uniform_bufs_compute_vp = unsafe {
+            device
+                .allocate_descriptor_sets(
+                    &DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(&vec![
+                            desc_layout_compute_vp;
+                            config.max_flight_frames as usize
+                        ]),
+                )
+                .unwrap()
+        };
         unsafe {
             device.update_descriptor_sets(
                 &[
@@ -614,12 +710,15 @@ impl AssetsLoader {
         Self {
             desc_layout_vp,
             desc_layout_material,
-            desc_layout_targets,
-            pipeline_layout,
-            pipeline_pbr_pos3norm3tan4tex2,
+            desc_layout_compute_vp,
+            desc_layout_compute_color_depth,
+            pipeline_layout_pbr,
+            pipeline_layout_compute_render_particles_to_depth,
+            pipeline_pbr,
+            pipeline_compute_render_particles_to_depth,
             sampler,
             desc_pool,
-            uniform_bufs,
+            uniform_bufs_vp,
             image_white,
             image_black,
             image_normal_default,
@@ -627,7 +726,7 @@ impl AssetsLoader {
             vi_cube,
             vi_square,
             image_uv,
-            desc_material_ground
+            desc_material_ground,
         }
     }
 
@@ -638,18 +737,24 @@ impl AssetsLoader {
         self.vi_cube.destroy(device, allocator);
         self.vi_square.destroy(device, allocator);
         self.image_uv.destroy(device, allocator);
-        
+
         self.uniform_bufs
             .iter_mut()
             .for_each(|buf| buf.destroy(device, allocator));
         unsafe {
             device.destroy_descriptor_pool(self.desc_pool, None);
             device.destroy_sampler(self.sampler, None);
-            device.destroy_pipeline(self.pipeline_pbr_pos3norm3tan4tex2, None);
-            device.destroy_pipeline_layout(self.pipeline_layout, None);
+            device.destroy_pipeline(self.pipeline_pbr, None);
+            device.destroy_pipeline(self.pipeline_compute_render_particles_to_depth, None);
+            device.destroy_pipeline_layout(self.pipeline_layout_pbr, None);
+            device.destroy_pipeline_layout(
+                self.pipeline_layout_compute_render_particles_to_depth,
+                None,
+            );
             device.destroy_descriptor_set_layout(self.desc_layout_vp, None);
             device.destroy_descriptor_set_layout(self.desc_layout_material, None);
-            device.destroy_descriptor_set_layout(self.desc_layout_targets, None);
+            device.destroy_descriptor_set_layout(self.desc_layout_compute_vp, None);
+            device.destroy_descriptor_set_layout(self.desc_layout_compute_color_depth, None);
         }
     }
 }

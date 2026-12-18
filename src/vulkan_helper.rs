@@ -175,7 +175,7 @@ pub fn create_device(
 {
     let queue_family_props =
         unsafe { vulkan.get_physical_device_queue_family_properties(physical_device) };
-    dbg!(&queue_family_props);
+    // dbg!(&queue_family_props);
 
     let mut graphics_index = None;
     let mut present_index = None;

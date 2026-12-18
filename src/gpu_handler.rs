@@ -372,8 +372,7 @@ impl GpuHandler {
                 )
                 .unwrap();
             device.device_wait_idle().unwrap();
-            device
-                .destroy_command_pool(cmd_pool_bootstrap, None);
+            device.destroy_command_pool(cmd_pool_bootstrap, None);
         }
         on_finish.run_callbacks(&device, &mut allocator);
         let (mouse_x, mouse_y) = window.get_cursor_pos();
@@ -757,7 +756,7 @@ impl GpuHandler {
             self.device.cmd_bind_pipeline(
                 cmd,
                 PipelineBindPoint::GRAPHICS,
-                self.assets_loader.pipeline_pbr_pos3norm3tan4tex2,
+                self.assets_loader.pipeline_pbr,
             );
             self.device.cmd_set_viewport(
                 cmd,
@@ -797,7 +796,7 @@ impl GpuHandler {
             self.device.cmd_bind_descriptor_sets(
                 cmd,
                 PipelineBindPoint::GRAPHICS,
-                self.assets_loader.pipeline_layout,
+                self.assets_loader.pipeline_layout_pbr,
                 0,
                 &[uniform_buf.desc()],
                 &[],
@@ -807,7 +806,7 @@ impl GpuHandler {
             self.device.cmd_bind_descriptor_sets(
                 cmd,
                 PipelineBindPoint::GRAPHICS,
-                self.assets_loader.pipeline_layout,
+                self.assets_loader.pipeline_layout_pbr,
                 1,
                 &[self.assets_loader.desc_material_ground],
                 &[],
@@ -817,7 +816,7 @@ impl GpuHandler {
                 * Mat4::from_scale(Vec3::splat(4.0));
             self.device.cmd_push_constants(
                 cmd,
-                self.assets_loader.pipeline_layout,
+                self.assets_loader.pipeline_layout_pbr,
                 ShaderStageFlags::VERTEX,
                 offset_of!(PushDataModelTarget, model) as u32,
                 bytemuck::cast_slice(&model.to_cols_array()),
@@ -985,6 +984,24 @@ impl GpuHandler {
         }
 
         // TODO
+        unsafe {
+            self.device.cmd_bind_pipeline(
+                cmd,
+                PipelineBindPoint::COMPUTE,
+                self.assets_loader
+                    .pipeline_compute_render_particles_to_depth,
+            );
+            self.device.cmd_bind_descriptor_sets(
+                cmd,
+                PipelineBindPoint::COMPUTE,
+                self.assets_loader
+                    .pipeline_layout_compute_render_particles_to_depth,
+                0,
+                &[self.assets_loader.uniform_bufs[self.flight_frame_index].desc()],
+                &[],
+            );
+            self.device.cmd_dispatch(cmd, 1, 1, 1);
+        }
 
         if self.compute_queue_family != self.present_queue_family {
             unsafe {

@@ -16,12 +16,6 @@ struct PushData {
     float4x4 model;
 }
 
-struct VertexTarget {
-    float4 pos;
-    float4 normal;
-    float4 tangent;
-}
-
 [[vk::push_constant]]
 ConstantBuffer<PushData> push_data;
 
