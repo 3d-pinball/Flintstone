@@ -1,7 +1,5 @@
 use byteorder::{LittleEndian, WriteBytesExt};
-use glam::Mat4;
 use image_dds::{ImageFormat, Mipmaps, Quality, Surface, SurfaceRgba8};
-use serde_json::Value;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;

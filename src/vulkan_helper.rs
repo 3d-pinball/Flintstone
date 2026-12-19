@@ -5,14 +5,16 @@ use ash::vk::{
     ComponentMapping, CompositeAlphaFlagsKHR, DebugUtilsMessageSeverityFlagsEXT,
     DebugUtilsMessageTypeFlagsEXT, DebugUtilsMessengerCallbackDataEXT,
     DebugUtilsMessengerCreateInfoEXT, DeviceCreateInfo, DeviceQueueCreateInfo, Extent2D, Fence,
-    FenceCreateFlags, FenceCreateInfo, Format, Image, ImageAspectFlags, ImageSubresourceRange,
-    ImageUsageFlags, ImageView, ImageViewCreateFlags, ImageViewCreateInfo, ImageViewType,
-    InstanceCreateInfo, PhysicalDevice, PhysicalDeviceExtendedDynamicStateFeaturesEXT,
-    PhysicalDeviceFeatures, PhysicalDeviceFeatures2, PhysicalDeviceProperties,
-    PhysicalDeviceProperties2, PhysicalDeviceVulkan11Features, PhysicalDeviceVulkan12Features,
-    PhysicalDeviceVulkan13Features, PresentModeKHR, Queue, QueueFlags, Semaphore,
-    SemaphoreCreateFlags, SemaphoreCreateInfo, ShaderModule, ShaderModuleCreateInfo, SharingMode,
-    SurfaceFormatKHR, SurfaceKHR, SwapchainCreateInfoKHR, SwapchainKHR,
+    FenceCreateFlags, FenceCreateInfo, Format, Image, ImageAspectFlags, ImageCreateFlags,
+    ImageFormatListCreateInfo, ImageFormatProperties2, ImageSubresourceRange, ImageTiling,
+    ImageType, ImageUsageFlags, ImageView, ImageViewCreateFlags, ImageViewCreateInfo,
+    ImageViewType, ImageViewUsageCreateInfo, InstanceCreateInfo, PhysicalDevice,
+    PhysicalDeviceExtendedDynamicStateFeaturesEXT, PhysicalDeviceFeatures, PhysicalDeviceFeatures2,
+    PhysicalDeviceImageFormatInfo2, PhysicalDeviceProperties, PhysicalDeviceProperties2,
+    PhysicalDeviceVulkan11Features, PhysicalDeviceVulkan12Features, PhysicalDeviceVulkan13Features,
+    PresentModeKHR, Queue, QueueFlags, Semaphore, SemaphoreCreateFlags, SemaphoreCreateInfo,
+    ShaderModule, ShaderModuleCreateInfo, SharingMode, SurfaceFormat2KHR, SurfaceFormatKHR,
+    SurfaceKHR, SwapchainCreateFlagsKHR, SwapchainCreateInfoKHR, SwapchainKHR,
 };
 use ash::{Device, Entry, khr, vk};
 use glfw::PWindow;
@@ -31,7 +33,9 @@ pub fn create_vulkan(
     let entry = Entry::linked();
     // dbg!(unsafe { entry.enumerate_instance_extension_properties(None).unwrap() });
     let display_handle = window.display_handle().unwrap().as_raw();
-    let mut extensions = ash_window::enumerate_required_extensions(display_handle).unwrap().to_vec();
+    let mut extensions = ash_window::enumerate_required_extensions(display_handle)
+        .unwrap()
+        .to_vec();
     extensions.push(vk::EXT_DEBUG_UTILS_NAME.as_ptr());
     let app_info = ApplicationInfo::default()
         .application_name(app_name)
@@ -60,24 +64,26 @@ pub fn create_vulkan(
         .enabled_layer_names(layers);
     let vulkan = if cfg!(debug_assertions) {
         unsafe {
-            entry.create_instance(
-                &vk_create_info.push_next(
-                    &mut DebugUtilsMessengerCreateInfoEXT::default()
-                        .message_severity(
-                            DebugUtilsMessageSeverityFlagsEXT::VERBOSE
-                                | DebugUtilsMessageSeverityFlagsEXT::INFO
-                                | DebugUtilsMessageSeverityFlagsEXT::WARNING
-                                | DebugUtilsMessageSeverityFlagsEXT::ERROR,
-                        )
-                        .message_type(
-                            DebugUtilsMessageTypeFlagsEXT::GENERAL
-                                | DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                                | DebugUtilsMessageTypeFlagsEXT::PERFORMANCE, // | DebugUtilsMessageTypeFlagsEXT::DEVICE_ADDRESS_BINDING,
-                        )
-                        .pfn_user_callback(Some(debug_utils_callback)),
-                ),
-                None,
-            ).unwrap()
+            entry
+                .create_instance(
+                    &vk_create_info.push_next(
+                        &mut DebugUtilsMessengerCreateInfoEXT::default()
+                            .message_severity(
+                                DebugUtilsMessageSeverityFlagsEXT::VERBOSE
+                                    | DebugUtilsMessageSeverityFlagsEXT::INFO
+                                    | DebugUtilsMessageSeverityFlagsEXT::WARNING
+                                    | DebugUtilsMessageSeverityFlagsEXT::ERROR,
+                            )
+                            .message_type(
+                                DebugUtilsMessageTypeFlagsEXT::GENERAL
+                                    | DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                                    | DebugUtilsMessageTypeFlagsEXT::PERFORMANCE, // | DebugUtilsMessageTypeFlagsEXT::DEVICE_ADDRESS_BINDING,
+                            )
+                            .pfn_user_callback(Some(debug_utils_callback)),
+                    ),
+                    None,
+                )
+                .unwrap()
         }
     } else {
         unsafe { entry.create_instance(&vk_create_info, None).unwrap() }
@@ -89,7 +95,8 @@ pub fn create_vulkan(
             display_handle,
             window.window_handle().unwrap().as_raw(),
             None,
-        ).unwrap()
+        )
+        .unwrap()
     };
     let surface_loader = ash::khr::surface::Instance::new(&entry, &vulkan);
     (vulkan, surface, surface_loader)
@@ -113,7 +120,11 @@ pub fn choose_physical_device(
     let mut props = PhysicalDeviceProperties2::default();
     for physical_device in unsafe { vulkan.enumerate_physical_devices().unwrap() } {
         unsafe { vulkan.get_physical_device_properties2(physical_device, &mut props) };
-        let extensions = unsafe { vulkan.enumerate_device_extension_properties(physical_device).unwrap() };
+        let extensions = unsafe {
+            vulkan
+                .enumerate_device_extension_properties(physical_device)
+                .unwrap()
+        };
         let features_vk10 = PhysicalDeviceFeatures::default();
         let mut features_vk11 = PhysicalDeviceVulkan11Features::default();
         let mut features_vk12 = PhysicalDeviceVulkan12Features::default();
@@ -151,8 +162,11 @@ pub fn choose_physical_device(
                 .unwrap_or(c"Device name error"),
         );
         // dbg!("{:?}", props);
-    }(
-        chosen.ok_or("Failed to found a suitable physical device").unwrap(),
+    }
+    (
+        chosen
+            .ok_or("Failed to found a suitable physical device")
+            .unwrap(),
         props.properties,
     )
 }
@@ -164,15 +178,13 @@ pub fn create_device(
     surface: SurfaceKHR,
     needs_transfer_queue: bool,
     needs_compute_queue: bool,
-) -> 
-    (
-        Device,
-        (Queue, u32),
-        (Queue, u32),
-        Option<(Queue, u32)>,
-        Option<(Queue, u32)>,
-    )
-{
+) -> (
+    Device,
+    (Queue, u32),
+    (Queue, u32),
+    Option<(Queue, u32)>,
+    Option<(Queue, u32)>,
+) {
     let queue_family_props =
         unsafe { vulkan.get_physical_device_queue_family_properties(physical_device) };
     // dbg!(&queue_family_props);
@@ -190,11 +202,9 @@ pub fn create_device(
             continue;
         }
         let present = unsafe {
-            surface_loader.get_physical_device_surface_support(
-                physical_device,
-                prop.0 as u32,
-                surface,
-            ).unwrap()
+            surface_loader
+                .get_physical_device_surface_support(physical_device, prop.0 as u32, surface)
+                .unwrap()
         };
         if prop.1.queue_flags.contains(QueueFlags::GRAPHICS) && graphics_index.is_none() {
             let mut graphics_score = 1;
@@ -272,7 +282,10 @@ pub fn create_device(
             physical_device,
             &DeviceCreateInfo::default()
                 .queue_create_infos(&queue_infos)
-                .enabled_extension_names(&[vk::KHR_SWAPCHAIN_NAME.as_ptr()])
+                .enabled_extension_names(&[
+                    vk::KHR_SWAPCHAIN_NAME.as_ptr(),
+                    vk::KHR_SWAPCHAIN_MUTABLE_FORMAT_NAME.as_ptr(),
+                ])
                 .push_next(
                     &mut PhysicalDeviceFeatures2::default()
                         .features(PhysicalDeviceFeatures::default().sampler_anisotropy(true))
@@ -298,7 +311,8 @@ pub fn create_device(
                 ),
             None,
         )
-    }.unwrap();
+    }
+    .unwrap();
     let mut map = HashMap::new();
     for index in v {
         map.insert(index, unsafe { device.get_device_queue(index, 0) });
@@ -340,37 +354,24 @@ pub fn create_swapchain(
     surface_loader: &ash::khr::surface::Instance,
     surface: SurfaceKHR,
     window: &PWindow,
-) -> 
-    (
-        SwapchainKHR,
-        khr::swapchain::Device,
-        Extent2D,
-        SurfaceFormatKHR,
-        Vec<Image>,
-        Vec<ImageView>,
-    )
-{
+) -> (
+    SwapchainKHR,
+    khr::swapchain::Device,
+    Extent2D,
+    Vec<Image>,
+    Vec<ImageView>,
+) {
     let surface_capabilities = unsafe {
         surface_loader.get_physical_device_surface_capabilities(physical_device, surface)
-    }.unwrap();
-    let surface_formats =
-        unsafe { surface_loader.get_physical_device_surface_formats(physical_device, surface) }.unwrap();
+    }
+    .unwrap();
     let surface_present_modes = unsafe {
         surface_loader.get_physical_device_surface_present_modes(physical_device, surface)
-    }.unwrap();
+    }
+    .unwrap();
     let mut min_image_count = u32::min(surface_capabilities.min_image_count + 1, 3);
     if surface_capabilities.max_image_count > 0 {
         min_image_count = u32::min(min_image_count, surface_capabilities.max_image_count);
-    }
-    let mut chosen_format = *surface_formats.get(0).unwrap();
-    for format in surface_formats {
-        // dbg!(&format);
-        if format.format == Format::R8G8B8A8_UNORM
-            && format.color_space == ColorSpaceKHR::SRGB_NONLINEAR
-        {
-            chosen_format = format;
-            break;
-        }
     }
     let swapchain_extent = if surface_capabilities.current_extent.width != u32::MAX {
         surface_capabilities.current_extent
@@ -408,45 +409,60 @@ pub fn create_swapchain(
     let swapchain = unsafe {
         swapchain_device.create_swapchain(
             &SwapchainCreateInfoKHR::default()
+                .flags(SwapchainCreateFlagsKHR::MUTABLE_FORMAT)
                 .surface(surface)
                 .min_image_count(min_image_count)
-                .image_format(chosen_format.format)
-                .image_color_space(chosen_format.color_space)
+                .image_format(Format::R8G8B8A8_UNORM)
+                .image_color_space(ColorSpaceKHR::SRGB_NONLINEAR)
                 .image_extent(swapchain_extent)
                 .image_array_layers(1)
-                .image_usage(ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::STORAGE) // modified, for compute use
+                .image_usage(ImageUsageFlags::COLOR_ATTACHMENT | ImageUsageFlags::STORAGE)
                 .image_sharing_mode(SharingMode::EXCLUSIVE)
                 .pre_transform(surface_capabilities.current_transform)
                 .composite_alpha(CompositeAlphaFlagsKHR::OPAQUE)
                 .present_mode(chosen_present_mode)
-                .clipped(true),
+                .clipped(true)
+                .push_next(
+                    &mut ImageFormatListCreateInfo::default()
+                        .view_formats(&[Format::R8G8B8A8_UNORM, Format::R8G8B8A8_SRGB]),
+                ),
             None,
         )
-    }.unwrap();
+    }
+    .unwrap();
     let images = unsafe { swapchain_device.get_swapchain_images(swapchain) }.unwrap();
-    let mut image_view_create_info = ImageViewCreateInfo::default()
-        .flags(ImageViewCreateFlags::empty())
-        .view_type(ImageViewType::TYPE_2D)
-        .format(chosen_format.format)
-        .components(ComponentMapping::default())
-        .subresource_range(
-            ImageSubresourceRange::default()
-                .aspect_mask(ImageAspectFlags::COLOR)
-                .base_mip_level(0)
-                .level_count(1)
-                .base_array_layer(0)
-                .layer_count(1),
-        );
     let mut image_views = Vec::new();
     for image in &images {
-        image_view_create_info = image_view_create_info.image(*image);
-        image_views.push(unsafe { device.create_image_view(&image_view_create_info, None).unwrap() });
+        image_views.push(unsafe {
+            device
+                .create_image_view(
+                    &ImageViewCreateInfo::default()
+                        .flags(ImageViewCreateFlags::empty())
+                        .image(*image)
+                        .view_type(ImageViewType::TYPE_2D)
+                        .format(Format::R8G8B8A8_SRGB)
+                        .components(ComponentMapping::default())
+                        .subresource_range(
+                            ImageSubresourceRange::default()
+                                .aspect_mask(ImageAspectFlags::COLOR)
+                                .base_mip_level(0)
+                                .level_count(1)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                        .push_next(
+                            &mut ImageViewUsageCreateInfo::default()
+                                .usage(ImageUsageFlags::COLOR_ATTACHMENT),
+                        ),
+                    None,
+                )
+                .unwrap()
+        });
     }
     (
         swapchain,
         swapchain_device,
         swapchain_extent,
-        chosen_format,
         images,
         image_views,
     )
@@ -458,23 +474,27 @@ pub fn create_command_buffers(
     max_flight_frames: u32,
 ) -> (CommandPool, Vec<CommandBuffer>, CommandBuffer) {
     let command_pool = unsafe {
-        device.create_command_pool(
-            &CommandPoolCreateInfo::default()
-                .flags(
-                    CommandPoolCreateFlags::TRANSIENT
-                        | CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
-                )
-                .queue_family_index(graphics_queue_family_index),
-            None,
-        ).unwrap()
+        device
+            .create_command_pool(
+                &CommandPoolCreateInfo::default()
+                    .flags(
+                        CommandPoolCreateFlags::TRANSIENT
+                            | CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
+                    )
+                    .queue_family_index(graphics_queue_family_index),
+                None,
+            )
+            .unwrap()
     };
     let mut command_buffers = unsafe {
-        device.allocate_command_buffers(
-            &CommandBufferAllocateInfo::default()
-                .command_pool(command_pool)
-                .level(CommandBufferLevel::PRIMARY)
-                .command_buffer_count(max_flight_frames + 1),
-        ).unwrap()
+        device
+            .allocate_command_buffers(
+                &CommandBufferAllocateInfo::default()
+                    .command_pool(command_pool)
+                    .level(CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(max_flight_frames + 1),
+            )
+            .unwrap()
     };
     let command_buffer_bootstrap = command_buffers.pop().unwrap();
     (command_pool, command_buffers, command_buffer_bootstrap)
@@ -490,24 +510,30 @@ pub fn create_semaphores(
     let mut fences_draw_complete = Vec::with_capacity(max_flight_frames as usize);
     for _ in 0..max_flight_frames {
         semaphores_image_ready_for_render.push(unsafe {
-            device.create_semaphore(
-                &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
-                None,
-            ).unwrap()
+            device
+                .create_semaphore(
+                    &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
+                    None,
+                )
+                .unwrap()
         });
         fences_draw_complete.push(unsafe {
-            device.create_fence(
-                &FenceCreateInfo::default().flags(FenceCreateFlags::SIGNALED),
-                None,
-            ).unwrap()
+            device
+                .create_fence(
+                    &FenceCreateInfo::default().flags(FenceCreateFlags::SIGNALED),
+                    None,
+                )
+                .unwrap()
         });
     }
     for _ in 0..swapchain_images_count {
         semaphores_render_complete.push(unsafe {
-            device.create_semaphore(
-                &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
-                None,
-            ).unwrap()
+            device
+                .create_semaphore(
+                    &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
+                    None,
+                )
+                .unwrap()
         });
     }
     (
@@ -538,7 +564,8 @@ pub fn create_allocator(
         debug_settings,
         buffer_device_address: true,
         allocation_sizes: AllocationSizes::default(),
-    }).unwrap()
+    })
+    .unwrap()
 }
 
 pub fn create_depth_image(
@@ -560,23 +587,25 @@ pub fn create_depth_image(
         false,
     );
     let image_view = unsafe {
-        device.create_image_view(
-            &ImageViewCreateInfo::default()
-                .flags(ImageViewCreateFlags::empty())
-                .image(image.image())
-                .view_type(ImageViewType::TYPE_2D)
-                .format(Format::D32_SFLOAT)
-                .components(ComponentMapping::default())
-                .subresource_range(
-                    ImageSubresourceRange::default()
-                        .aspect_mask(ImageAspectFlags::DEPTH)
-                        .base_mip_level(0)
-                        .level_count(1)
-                        .base_array_layer(0)
-                        .layer_count(1),
-                ),
-            None,
-        ).unwrap()
+        device
+            .create_image_view(
+                &ImageViewCreateInfo::default()
+                    .flags(ImageViewCreateFlags::empty())
+                    .image(image.image())
+                    .view_type(ImageViewType::TYPE_2D)
+                    .format(Format::D32_SFLOAT)
+                    .components(ComponentMapping::default())
+                    .subresource_range(
+                        ImageSubresourceRange::default()
+                            .aspect_mask(ImageAspectFlags::DEPTH)
+                            .base_mip_level(0)
+                            .level_count(1)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    ),
+                None,
+            )
+            .unwrap()
     };
     (image, image_view)
 }

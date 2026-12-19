@@ -9,12 +9,14 @@ use crate::wrappers::wrapped_uniform_buffer::WrappedUniformBuffer;
 use ash::Device;
 use ash::vk::{
     BlendFactor, BlendOp, BorderColor, BufferUsageFlags, ColorComponentFlags, CommandBuffer,
-    CompareOp, ComputePipelineCreateInfo, CullModeFlags, DescriptorImageInfo, DescriptorPool,
-    DescriptorPoolCreateFlags, DescriptorPoolCreateInfo,
+    CompareOp, ComponentMapping, ComputePipelineCreateInfo, CullModeFlags, DescriptorBufferInfo,
+    DescriptorImageInfo, DescriptorPool, DescriptorPoolCreateFlags, DescriptorPoolCreateInfo,
     DescriptorPoolInlineUniformBlockCreateInfo, DescriptorPoolSize, DescriptorSet,
     DescriptorSetAllocateInfo, DescriptorSetLayout, DescriptorSetLayoutBinding,
     DescriptorSetLayoutCreateFlags, DescriptorSetLayoutCreateInfo, DescriptorType, DeviceSize,
-    DynamicState, Filter, Format, FrontFace, GraphicsPipelineCreateInfo, ImageLayout, LogicOp,
+    DynamicState, Filter, Format, FrontFace, GraphicsPipelineCreateInfo, Image, ImageAspectFlags,
+    ImageLayout, ImageSubresourceRange, ImageUsageFlags, ImageView, ImageViewCreateFlags,
+    ImageViewCreateInfo, ImageViewType, ImageViewUsageCreateInfo, LogicOp,
     PhysicalDeviceProperties, Pipeline, PipelineCache, PipelineColorBlendAttachmentState,
     PipelineColorBlendStateCreateFlags, PipelineColorBlendStateCreateInfo, PipelineCreateFlags,
     PipelineDepthStencilStateCreateFlags, PipelineDepthStencilStateCreateInfo,
@@ -41,7 +43,8 @@ pub struct AssetsLoader {
     pub desc_layout_vp: DescriptorSetLayout,
     pub desc_layout_material: DescriptorSetLayout,
     pub desc_layout_compute_vp: DescriptorSetLayout,
-    pub desc_layout_compute_color_depth: DescriptorSetLayout,
+    pub desc_layout_compute_depth: DescriptorSetLayout,
+    pub desc_layout_compute_color: DescriptorSetLayout,
     pub pipeline_layout_pbr: PipelineLayout,
     pub pipeline_layout_compute_render_particles_to_depth: PipelineLayout,
     pub pipeline_pbr: Pipeline,
@@ -49,6 +52,7 @@ pub struct AssetsLoader {
     pub sampler: Sampler,
     pub desc_pool: DescriptorPool,
     pub uniform_bufs_vp: Vec<AllocatedBuffer>,
+    pub swapchain_image_views_storage: Vec<ImageView>,
     pub image_white: ViewedImage,
     pub image_black: ViewedImage,
     pub image_normal_default: ViewedImage,
@@ -58,7 +62,8 @@ pub struct AssetsLoader {
     pub image_uv: ViewedImage,
     pub desc_material_ground: DescriptorSet,
     pub desc_uniform_bufs_vp: Vec<DescriptorSet>,
-    pub desc_uniform_bufs_compute_vp: Vec<DescriptorSet>,
+    pub desc_compute_uniform_bufs_vp: Vec<DescriptorSet>,
+    pub desc_compute_swapchain_images:Vec<DescriptorSet>
 }
 
 impl AssetsLoader {
@@ -69,7 +74,7 @@ impl AssetsLoader {
         cmd: CommandBuffer,
         allocator: &mut Allocator,
         on_finish: &mut CallbackCollector,
-        color_attachment_format: Format,
+        swapchain_images: &Vec<Image>,
     ) -> Self {
         let desc_layout_vp = unsafe {
             device
@@ -155,23 +160,30 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let desc_layout_compute_color_depth = unsafe {
+        let desc_layout_compute_depth = unsafe {
             device
                 .create_descriptor_set_layout(
                     &DescriptorSetLayoutCreateInfo::default()
                         .flags(DescriptorSetLayoutCreateFlags::empty())
-                        .bindings(&[
-                            DescriptorSetLayoutBinding::default()
-                                .binding(0)
-                                .descriptor_type(DescriptorType::STORAGE_IMAGE)
-                                .descriptor_count(1)
-                                .stage_flags(ShaderStageFlags::COMPUTE),
-                            DescriptorSetLayoutBinding::default()
-                                .binding(1)
-                                .descriptor_type(DescriptorType::STORAGE_IMAGE)
-                                .descriptor_count(1)
-                                .stage_flags(ShaderStageFlags::COMPUTE),
-                        ]),
+                        .bindings(&[DescriptorSetLayoutBinding::default()
+                            .binding(0)
+                            .descriptor_type(DescriptorType::STORAGE_IMAGE)
+                            .descriptor_count(1)
+                            .stage_flags(ShaderStageFlags::COMPUTE)]),
+                    None,
+                )
+                .unwrap()
+        };
+        let desc_layout_compute_color = unsafe {
+            device
+                .create_descriptor_set_layout(
+                    &DescriptorSetLayoutCreateInfo::default()
+                        .flags(DescriptorSetLayoutCreateFlags::empty())
+                        .bindings(&[DescriptorSetLayoutBinding::default()
+                            .binding(0)
+                            .descriptor_type(DescriptorType::STORAGE_IMAGE)
+                            .descriptor_count(1)
+                            .stage_flags(ShaderStageFlags::COMPUTE)]),
                     None,
                 )
                 .unwrap()
@@ -196,7 +208,11 @@ impl AssetsLoader {
             device
                 .create_pipeline_layout(
                     &PipelineLayoutCreateInfo::default()
-                        .set_layouts(&[desc_layout_compute_vp, desc_layout_compute_color_depth])
+                        .set_layouts(&[
+                            desc_layout_compute_vp,
+                            desc_layout_compute_depth,
+                            desc_layout_compute_color,
+                        ])
                         .push_constant_ranges(&[]),
                     None,
                 )
@@ -313,7 +329,7 @@ impl AssetsLoader {
                         .layout(pipeline_layout_pbr)
                         .push_next(
                             &mut PipelineRenderingCreateInfo::default()
-                                .color_attachment_formats(&[color_attachment_format])
+                                .color_attachment_formats(&[Format::R8G8B8A8_SRGB])
                                 .depth_attachment_format(Format::D32_SFLOAT),
                         )],
                     None,
@@ -389,6 +405,9 @@ impl AssetsLoader {
                             DescriptorPoolSize::default()
                                 .ty(DescriptorType::STORAGE_BUFFER)
                                 .descriptor_count(1024),
+                            DescriptorPoolSize::default()
+                                .ty(DescriptorType::STORAGE_IMAGE)
+                                .descriptor_count(1024),
                         ])
                         .push_next(
                             &mut DescriptorPoolInlineUniformBlockCreateInfo::default()
@@ -409,6 +428,34 @@ impl AssetsLoader {
                 true,
                 false,
             ));
+        }
+        let mut swapchain_image_views_storage = Vec::with_capacity(swapchain_images.len());
+        for image in swapchain_images {
+            swapchain_image_views_storage.push(unsafe {
+                device
+                    .create_image_view(
+                        &ImageViewCreateInfo::default()
+                            .flags(ImageViewCreateFlags::empty())
+                            .image(*image)
+                            .view_type(ImageViewType::TYPE_2D)
+                            .format(Format::R8G8B8A8_UNORM)
+                            .components(ComponentMapping::default())
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::COLOR)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            )
+                            .push_next(
+                                &mut ImageViewUsageCreateInfo::default()
+                                    .usage(ImageUsageFlags::STORAGE),
+                            ),
+                        None,
+                    )
+                    .unwrap()
+            });
         }
         let image_white = ViewedImage::from_mono_color(
             &device,
@@ -603,7 +650,7 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let desc_uniform_bufs_compute_vp = unsafe {
+        let desc_compute_uniform_bufs_vp = unsafe {
             device
                 .allocate_descriptor_sets(
                     &DescriptorSetAllocateInfo::default()
@@ -612,6 +659,15 @@ impl AssetsLoader {
                             desc_layout_compute_vp;
                             config.max_flight_frames as usize
                         ]),
+                )
+                .unwrap()
+        };
+        let desc_compute_swapchain_images = unsafe {
+            device
+                .allocate_descriptor_sets(
+                    &DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(&vec![desc_layout_compute_color; swapchain_images.len()]),
                 )
                 .unwrap()
         };
@@ -706,12 +762,52 @@ impl AssetsLoader {
                 ],
                 &[],
             );
+            for i in 0..config.max_flight_frames as usize {
+                device.update_descriptor_sets(
+                    &[
+                        WriteDescriptorSet::default()
+                            .dst_set(desc_uniform_bufs_vp[i])
+                            .dst_binding(0)
+                            .dst_array_element(0)
+                            .descriptor_type(DescriptorType::UNIFORM_BUFFER)
+                            .buffer_info(&[DescriptorBufferInfo::default()
+                                .buffer(uniform_bufs_vp[i].buffer())
+                                .offset(0)
+                                .range(size_of::<Mat4>() as DeviceSize)]),
+                        WriteDescriptorSet::default()
+                            .dst_set(desc_compute_uniform_bufs_vp[i])
+                            .dst_binding(0)
+                            .dst_array_element(0)
+                            .descriptor_type(DescriptorType::UNIFORM_BUFFER)
+                            .buffer_info(&[DescriptorBufferInfo::default()
+                                .buffer(uniform_bufs_vp[i].buffer())
+                                .offset(0)
+                                .range(size_of::<Mat4>() as DeviceSize)]),
+                    ],
+                    &[],
+                );
+            }
+            for i in 0..swapchain_images.len() {
+                device.update_descriptor_sets(
+                    &[WriteDescriptorSet::default()
+                        .dst_set(desc_compute_swapchain_images[i])
+                        .dst_binding(0)
+                        .dst_array_element(0)
+                        .descriptor_type(DescriptorType::STORAGE_IMAGE)
+                        .image_info(&[DescriptorImageInfo::default()
+                            .sampler(sampler)
+                            .image_view(swapchain_image_views_storage[i])
+                            .image_layout(ImageLayout::GENERAL)])],
+                    &[],
+                );
+            }
         }
         Self {
             desc_layout_vp,
             desc_layout_material,
             desc_layout_compute_vp,
-            desc_layout_compute_color_depth,
+            desc_layout_compute_depth,
+            desc_layout_compute_color,
             pipeline_layout_pbr,
             pipeline_layout_compute_render_particles_to_depth,
             pipeline_pbr,
@@ -719,6 +815,7 @@ impl AssetsLoader {
             sampler,
             desc_pool,
             uniform_bufs_vp,
+            swapchain_image_views_storage,
             image_white,
             image_black,
             image_normal_default,
@@ -727,6 +824,9 @@ impl AssetsLoader {
             vi_square,
             image_uv,
             desc_material_ground,
+            desc_uniform_bufs_vp,
+            desc_compute_uniform_bufs_vp,
+            desc_compute_swapchain_images
         }
     }
 
@@ -738,9 +838,15 @@ impl AssetsLoader {
         self.vi_square.destroy(device, allocator);
         self.image_uv.destroy(device, allocator);
 
-        self.uniform_bufs
+        unsafe {
+            for e in &self.swapchain_image_views_storage {
+                device.destroy_image_view(*e, None);
+            }
+        }
+        self.uniform_bufs_vp
             .iter_mut()
             .for_each(|buf| buf.destroy(device, allocator));
+
         unsafe {
             device.destroy_descriptor_pool(self.desc_pool, None);
             device.destroy_sampler(self.sampler, None);
@@ -754,7 +860,8 @@ impl AssetsLoader {
             device.destroy_descriptor_set_layout(self.desc_layout_vp, None);
             device.destroy_descriptor_set_layout(self.desc_layout_material, None);
             device.destroy_descriptor_set_layout(self.desc_layout_compute_vp, None);
-            device.destroy_descriptor_set_layout(self.desc_layout_compute_color_depth, None);
+            device.destroy_descriptor_set_layout(self.desc_layout_compute_depth, None);
+            device.destroy_descriptor_set_layout(self.desc_layout_compute_color, None);
         }
     }
 }

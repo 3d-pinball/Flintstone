@@ -14,5 +14,5 @@ RWTexture2D color;
 [compute]
 [numthreads(64, 1, 1)]
 void main(uint3 thread_id: SV_DispatchThreadID) {
-    
+    color[thread_id.xy] = float4(1.0 / 64 * thread_id.x, 1.0, 1.0, 1.0);
 }

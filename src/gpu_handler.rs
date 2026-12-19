@@ -48,7 +48,6 @@ pub struct GpuHandler {
     swapchain: SwapchainKHR,
     swapchain_device: khr::swapchain::Device,
     swapchain_extent: Extent2D,
-    surface_format: SurfaceFormatKHR,
     swapchain_images: Vec<Image>,
     swapchain_image_views: Vec<ImageView>,
     cmd_pool_graphics: CommandPool,
@@ -115,7 +114,6 @@ impl GpuHandler {
             swapchain,
             swapchain_device,
             swapchain_extent,
-            surface_format,
             swapchain_images,
             swapchain_image_views,
         ) = vulkan_helper::create_swapchain(
@@ -355,7 +353,7 @@ impl GpuHandler {
             cmd_buf_bootstrap,
             &mut allocator,
             &mut on_finish,
-            surface_format.format,
+            &swapchain_images,
         );
         unsafe {
             device.end_command_buffer(cmd_buf_bootstrap).unwrap();
@@ -395,7 +393,6 @@ impl GpuHandler {
             swapchain,
             swapchain_device,
             swapchain_extent,
-            surface_format,
             swapchain_images,
             swapchain_image_views,
             cmd_pool_graphics,
@@ -620,7 +617,6 @@ impl GpuHandler {
             self.swapchain,
             self.swapchain_device,
             self.swapchain_extent,
-            self.surface_format,
             self.swapchain_images,
             self.swapchain_image_views,
         ) = vulkan_helper::create_swapchain(
@@ -790,7 +786,7 @@ impl GpuHandler {
             0.1,
             10.0,
         );
-        let uniform_buf = &mut self.assets_loader.uniform_bufs[self.flight_frame_index];
+        let uniform_buf = &mut self.assets_loader.uniform_bufs_vp[self.flight_frame_index];
         uniform_buf.send_data(bytemuck::cast_slice(&(proj * view).to_cols_array()), 0);
         unsafe {
             self.device.cmd_bind_descriptor_sets(
@@ -798,7 +794,7 @@ impl GpuHandler {
                 PipelineBindPoint::GRAPHICS,
                 self.assets_loader.pipeline_layout_pbr,
                 0,
-                &[uniform_buf.desc()],
+                &[self.assets_loader.desc_uniform_bufs_vp[self.flight_frame_index]],
                 &[],
             );
 
@@ -997,7 +993,10 @@ impl GpuHandler {
                 self.assets_loader
                     .pipeline_layout_compute_render_particles_to_depth,
                 0,
-                &[self.assets_loader.uniform_bufs[self.flight_frame_index].desc()],
+                &[
+                    self.assets_loader.desc_compute_uniform_bufs_vp[self.flight_frame_index],
+                    self.assets_loader.desc_compute_swapchain_images[image_index as usize],
+                ],
                 &[],
             );
             self.device.cmd_dispatch(cmd, 1, 1, 1);
