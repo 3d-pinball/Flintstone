@@ -20,7 +20,6 @@ impl VIBuffer {
         vertices: &[u8],
         indices: &[u32],
         long_live_staging: bool,
-        dedicated_alloc: bool,
     ) -> Self {
         let mut data = Vec::with_capacity(vertices.len() + indices.len() * 4);
         data.extend_from_slice(&vertices);
@@ -32,7 +31,6 @@ impl VIBuffer {
             BufferUsageFlags::VERTEX_BUFFER | BufferUsageFlags::INDEX_BUFFER,
             true,
             long_live_staging,
-            dedicated_alloc,
         );
         buffer.send_data_to_gpu(device, cmd, allocator, on_finish, &data, 0);
         Self {

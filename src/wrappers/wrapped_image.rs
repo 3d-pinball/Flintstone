@@ -43,7 +43,6 @@ impl WrappedImage {
             size,
             format,
             long_live_staging,
-            dedicated_alloc,
         );
         Self::from_viewed_image(
             device,

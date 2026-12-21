@@ -25,6 +25,7 @@ use glfw::{
     fail_on_errors,
 };
 use gpu_allocator::vulkan::Allocator;
+use std::array;
 use std::mem::offset_of;
 
 pub const MIN_WIDTH: u32 = 640;
@@ -193,8 +194,8 @@ impl GpuHandler {
                 .unwrap()
         };
         let mut it = cmd_bufs_graphics.into_iter();
-        let cmd_bufs_physics = [it.next().unwrap(), it.next().unwrap()];
-        let cmd_bufs_render_terrain = [it.next().unwrap(), it.next().unwrap()];
+        let cmd_bufs_physics = array::from_fn(|_| it.next().unwrap());
+        let cmd_bufs_render_terrain = array::from_fn(|_| it.next().unwrap());
         let cmd_bufs_render_particles = if compute_queue_family != graphics_queue_family {
             let cmd_bufs_compute = unsafe {
                 device
@@ -208,7 +209,7 @@ impl GpuHandler {
             };
             [cmd_bufs_compute[0], cmd_bufs_compute[1]]
         } else {
-            [it.next().unwrap(), it.next().unwrap()]
+            array::from_fn(|_| it.next().unwrap())
         };
         let cmd_bufs_transfer_layout_to_present = if present_queue_family != compute_queue_family {
             if present_queue_family != graphics_queue_family {
@@ -224,7 +225,7 @@ impl GpuHandler {
                 };
                 Some([cmd_bufs_present[0], cmd_bufs_present[1]])
             } else {
-                Some([it.next().unwrap(), it.next().unwrap()])
+                Some(array::from_fn(|_| it.next().unwrap()))
             }
         } else {
             None
@@ -254,10 +255,7 @@ impl GpuHandler {
         for _ in 0..swapchain_images.len() {
             sems_image_ready_for_present.push(vulkan_helper::create_semaphore(&device));
         }
-        let fences_draw_complete = [
-            vulkan_helper::create_fence(&device, true),
-            vulkan_helper::create_fence(&device, true),
-        ];
+        let fences_draw_complete = array::from_fn(|_| vulkan_helper::create_fence(&device, true));
 
         let mut allocator =
             vulkan_helper::create_allocator(vulkan.clone(), device.clone(), phy_dev);
@@ -432,7 +430,9 @@ impl GpuHandler {
                             .command_buffer(cmd_render_terrain)
                             .device_mask(0)])
                         .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                            .semaphore(self.sems_render_terrain_complete[self.frame_count as usize % 2])
+                            .semaphore(
+                                self.sems_render_terrain_complete[self.frame_count as usize % 2],
+                            )
                             .value(0)
                             // .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                             .stage_mask(PipelineStageFlags2::ALL_COMMANDS)])],
@@ -462,7 +462,9 @@ impl GpuHandler {
                     &[SubmitInfo2::default()
                         .flags(SubmitFlags::empty())
                         .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                            .semaphore(self.sems_render_terrain_complete[self.frame_count as usize % 2])
+                            .semaphore(
+                                self.sems_render_terrain_complete[self.frame_count as usize % 2],
+                            )
                             .value(0)
                             // .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                             .stage_mask(PipelineStageFlags2::ALL_COMMANDS)
@@ -617,7 +619,7 @@ impl GpuHandler {
         allocator: &mut Allocator,
         swapchain_extent: Extent2D,
     ) -> ([GpuImage; 2], [ImageView; 2]) {
-        let depth_images = [
+        let depth_images = array::from_fn(|_| {
             GpuImage::new(
                 device,
                 allocator,
@@ -628,71 +630,33 @@ impl GpuHandler {
                 Format::D32_SFLOAT,
                 ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
                 false,
-                false,
-            ),
-            GpuImage::new(
-                device,
-                allocator,
-                swapchain_extent.width,
-                swapchain_extent.height,
-                1,
-                swapchain_extent.width * swapchain_extent.height * 4,
-                Format::D32_SFLOAT,
-                ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
-                false,
-                false,
-            ),
-        ];
-        let depth_image_views = unsafe {
-            [
-                device
-                    .create_image_view(
-                        &ImageViewCreateInfo::default()
-                            .flags(ImageViewCreateFlags::empty())
-                            .image(depth_images[0].image())
-                            .view_type(ImageViewType::TYPE_2D)
-                            .format(Format::D32_SFLOAT)
-                            .components(ComponentMapping::default())
-                            .subresource_range(
-                                ImageSubresourceRange::default()
-                                    .aspect_mask(ImageAspectFlags::DEPTH)
-                                    .base_mip_level(0)
-                                    .level_count(1)
-                                    .base_array_layer(0)
-                                    .layer_count(1),
-                            )
-                            .push_next(
-                                &mut ImageViewUsageCreateInfo::default()
-                                    .usage(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
-                            ),
-                        None,
-                    )
-                    .unwrap(),
-                device
-                    .create_image_view(
-                        &ImageViewCreateInfo::default()
-                            .flags(ImageViewCreateFlags::empty())
-                            .image(depth_images[1].image())
-                            .view_type(ImageViewType::TYPE_2D)
-                            .format(Format::D32_SFLOAT)
-                            .components(ComponentMapping::default())
-                            .subresource_range(
-                                ImageSubresourceRange::default()
-                                    .aspect_mask(ImageAspectFlags::DEPTH)
-                                    .base_mip_level(0)
-                                    .level_count(1)
-                                    .base_array_layer(0)
-                                    .layer_count(1),
-                            )
-                            .push_next(
-                                &mut ImageViewUsageCreateInfo::default()
-                                    .usage(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
-                            ),
-                        None,
-                    )
-                    .unwrap(),
-            ]
-        };
+            )
+        });
+        let depth_image_views = array::from_fn(|i| unsafe {
+            device
+                .create_image_view(
+                    &ImageViewCreateInfo::default()
+                        .flags(ImageViewCreateFlags::empty())
+                        .image(depth_images[i].image())
+                        .view_type(ImageViewType::TYPE_2D)
+                        .format(Format::D32_SFLOAT)
+                        .components(ComponentMapping::default())
+                        .subresource_range(
+                            ImageSubresourceRange::default()
+                                .aspect_mask(ImageAspectFlags::DEPTH)
+                                .base_mip_level(0)
+                                .level_count(1)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                        .push_next(
+                            &mut ImageViewUsageCreateInfo::default()
+                                .usage(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+                        ),
+                    None,
+                )
+                .unwrap()
+        });
         (depth_images, depth_image_views)
     }
 
@@ -1139,7 +1103,7 @@ impl GpuHandler {
             for e in &self.sems_render_terrain_complete {
                 self.device.destroy_semaphore(*e, None);
             }
-            if let Some(sems) = &self.sems_render_particles_complete{
+            if let Some(sems) = &self.sems_render_particles_complete {
                 for e in sems {
                     self.device.destroy_semaphore(*e, None);
                 }

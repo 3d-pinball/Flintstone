@@ -24,7 +24,6 @@ impl GpuBuffer {
         usage: BufferUsageFlags,
         linear: bool,
         long_live_staging: bool,
-        dedicated_alloc: bool,
     ) -> Self {
         let buffer = AllocatedBuffer::new(
             device,
@@ -33,7 +32,6 @@ impl GpuBuffer {
             usage | BufferUsageFlags::TRANSFER_DST,
             MemoryLocation::GpuOnly,
             linear,
-            dedicated_alloc,
         );
         let staging = if long_live_staging {
             Some(AllocatedBuffer::new(
@@ -43,7 +41,6 @@ impl GpuBuffer {
                 BufferUsageFlags::TRANSFER_SRC,
                 MemoryLocation::CpuToGpu,
                 linear,
-                dedicated_alloc,
             ))
         } else {
             None
@@ -77,7 +74,6 @@ impl GpuBuffer {
                 self.usage | BufferUsageFlags::TRANSFER_SRC,
                 MemoryLocation::CpuToGpu,
                 self.linear,
-                false,
             ));
             temp.as_mut().unwrap()
         };

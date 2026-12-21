@@ -22,7 +22,6 @@ impl AllocatedBuffer {
         usage: BufferUsageFlags,
         location: MemoryLocation,
         linear: bool,
-        dedicated_alloc: bool,
     ) -> AllocatedBuffer {
         let buffer = unsafe {
             device
@@ -48,11 +47,7 @@ impl AllocatedBuffer {
                 requirements: requirement.memory_requirements,
                 location,
                 linear,
-                allocation_scheme: if dedicated_alloc {
-                    AllocationScheme::DedicatedBuffer(buffer)
-                } else {
-                    AllocationScheme::GpuAllocatorManaged
-                },
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
             })
             .unwrap();
         unsafe {

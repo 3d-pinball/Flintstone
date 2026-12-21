@@ -33,7 +33,6 @@ impl GpuImage {
         format: Format,
         usage: ImageUsageFlags,
         long_live_staging: bool,
-        dedicated_alloc: bool,
     ) -> Self {
         let image = unsafe {
             device.create_image(
@@ -66,11 +65,8 @@ impl GpuImage {
                 requirements: requirement.memory_requirements,
                 location: MemoryLocation::GpuOnly,
                 linear: false,
-                allocation_scheme: if dedicated_alloc {
-                    AllocationScheme::DedicatedImage(image)
-                } else {
+                allocation_scheme:
                     AllocationScheme::GpuAllocatorManaged
-                },
             })
             .unwrap();
         unsafe {
@@ -89,7 +85,6 @@ impl GpuImage {
                 BufferUsageFlags::TRANSFER_SRC,
                 MemoryLocation::CpuToGpu,
                 false,
-                dedicated_alloc,
             ))
         } else {
             None
@@ -148,7 +143,6 @@ impl GpuImage {
                 self.size as DeviceSize,
                 BufferUsageFlags::TRANSFER_SRC,
                 MemoryLocation::CpuToGpu,
-                false,
                 false,
             ));
             temp.as_mut().unwrap()

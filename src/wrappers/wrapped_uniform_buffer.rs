@@ -22,7 +22,6 @@ impl WrappedUniformBuffer {
         desc_layout: DescriptorSetLayout,
         binding: u32,
         index: u32,
-        dedicated_alloc: bool,
     ) -> Self {
         let buffer = AllocatedBuffer::new(
             device,
@@ -31,7 +30,6 @@ impl WrappedUniformBuffer {
             BufferUsageFlags::UNIFORM_BUFFER,
             MemoryLocation::CpuToGpu,
             false,
-            dedicated_alloc,
         );
         let desc = unsafe {
             device

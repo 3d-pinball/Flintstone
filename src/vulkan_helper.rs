@@ -584,7 +584,6 @@ pub fn create_depth_image(
         Format::D32_SFLOAT,
         ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
         false,
-        false,
     );
     let image_view = unsafe {
         device

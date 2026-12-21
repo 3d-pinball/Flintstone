@@ -26,7 +26,6 @@ impl ViewedImage {
         size: u32,
         format: Format,
         long_live_staging: bool,
-        dedicated_alloc: bool,
     ) -> Self {
         let image = GpuImage::new(
             device,
@@ -38,7 +37,6 @@ impl ViewedImage {
             format,
             ImageUsageFlags::TRANSFER_DST | ImageUsageFlags::SAMPLED,
             long_live_staging,
-            dedicated_alloc,
         );
         let image_view = unsafe {
             device
@@ -95,7 +93,6 @@ impl ViewedImage {
             data.len() as u32,
             format,
             long_live_staging,
-            dedicated_alloc,
         );
         let mut mipmap_offsets = Vec::with_capacity(mipmaps as usize);
         let mut offset = 0;
@@ -130,7 +127,6 @@ impl ViewedImage {
             1,
             data.len() as u32,
             format,
-            false,
             false,
         );
         image.send_data_to_gpu(

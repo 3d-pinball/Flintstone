@@ -2,6 +2,7 @@ use crate::config_loader::ConfigLoader;
 use crate::create_shader_module;
 use crate::vulkan_helper::CallbackCollector;
 use crate::wrappers::allocated_buffer::AllocatedBuffer;
+use crate::wrappers::gpu_buffer::GpuBuffer;
 use crate::wrappers::gpu_image::GpuImage;
 use crate::wrappers::pods::{Pos3Norm3Tan4Tex2, PushDataModelTarget};
 use crate::wrappers::vi_buffer::VIBuffer;
@@ -38,6 +39,7 @@ use glam::Mat4;
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::Allocator;
 use include_bytes_aligned::include_bytes_aligned;
+use std::array;
 use std::mem::offset_of;
 
 pub struct AssetsLoader {
@@ -55,7 +57,7 @@ pub struct AssetsLoader {
     pub uniform_bufs_vp: [AllocatedBuffer; 2],
     pub swapchain_image_views_storage: Vec<ImageView>,
     pub depth_image_views_storage: [ImageView; 2],
-    // pub storage_bufs_particles: Vec<> TODO
+    pub storage_bufs_particles: [GpuBuffer; 2],
     pub image_white: ViewedImage,
     pub image_black: ViewedImage,
     pub image_normal_default: ViewedImage,
@@ -422,7 +424,7 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let uniform_bufs_vp = [
+        let uniform_bufs_vp = array::from_fn(|_| {
             AllocatedBuffer::new(
                 device,
                 allocator,
@@ -430,18 +432,8 @@ impl AssetsLoader {
                 BufferUsageFlags::UNIFORM_BUFFER,
                 MemoryLocation::CpuToGpu,
                 true,
-                false,
-            ),
-            AllocatedBuffer::new(
-                device,
-                allocator,
-                size_of::<Mat4>() as DeviceSize,
-                BufferUsageFlags::UNIFORM_BUFFER,
-                MemoryLocation::CpuToGpu,
-                true,
-                false,
-            ),
-        ];
+            )
+        });
         let mut swapchain_image_views_storage = Vec::with_capacity(swapchain_images.len());
         for image in swapchain_images {
             swapchain_image_views_storage.push(unsafe {
@@ -470,56 +462,41 @@ impl AssetsLoader {
                     .unwrap()
             });
         }
-        let depth_image_views_storage = unsafe {
-            [
-                device
-                    .create_image_view(
-                        &ImageViewCreateInfo::default()
-                            .flags(ImageViewCreateFlags::empty())
-                            .image(depth_images[0].image())
-                            .view_type(ImageViewType::TYPE_2D)
-                            .format(Format::D32_SFLOAT)
-                            .components(ComponentMapping::default())
-                            .subresource_range(
-                                ImageSubresourceRange::default()
-                                    .aspect_mask(ImageAspectFlags::DEPTH)
-                                    .base_mip_level(0)
-                                    .level_count(1)
-                                    .base_array_layer(0)
-                                    .layer_count(1),
-                            )
-                            .push_next(
-                                &mut ImageViewUsageCreateInfo::default()
-                                    .usage(ImageUsageFlags::STORAGE),
-                            ),
-                        None,
-                    )
-                    .unwrap(),
-                device
-                    .create_image_view(
-                        &ImageViewCreateInfo::default()
-                            .flags(ImageViewCreateFlags::empty())
-                            .image(depth_images[1].image())
-                            .view_type(ImageViewType::TYPE_2D)
-                            .format(Format::D32_SFLOAT)
-                            .components(ComponentMapping::default())
-                            .subresource_range(
-                                ImageSubresourceRange::default()
-                                    .aspect_mask(ImageAspectFlags::DEPTH)
-                                    .base_mip_level(0)
-                                    .level_count(1)
-                                    .base_array_layer(0)
-                                    .layer_count(1),
-                            )
-                            .push_next(
-                                &mut ImageViewUsageCreateInfo::default()
-                                    .usage(ImageUsageFlags::STORAGE),
-                            ),
-                        None,
-                    )
-                    .unwrap(),
-            ]
-        };
+        let depth_image_views_storage = array::from_fn(|i| unsafe {
+            device
+                .create_image_view(
+                    &ImageViewCreateInfo::default()
+                        .flags(ImageViewCreateFlags::empty())
+                        .image(depth_images[i].image())
+                        .view_type(ImageViewType::TYPE_2D)
+                        .format(Format::D32_SFLOAT)
+                        .components(ComponentMapping::default())
+                        .subresource_range(
+                            ImageSubresourceRange::default()
+                                .aspect_mask(ImageAspectFlags::DEPTH)
+                                .base_mip_level(0)
+                                .level_count(1)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                        .push_next(
+                            &mut ImageViewUsageCreateInfo::default()
+                                .usage(ImageUsageFlags::STORAGE),
+                        ),
+                    None,
+                )
+                .unwrap()
+        });
+        let storage_bufs_particles = array::from_fn(|_| {
+            GpuBuffer::new(
+                device,
+                allocator,
+                (config.max_particle_count * size_of::<[f32; 4]>() as u32) as DeviceSize,
+                BufferUsageFlags::STORAGE_BUFFER,
+                true,
+                false,
+            )
+        });
         let image_white = ViewedImage::from_mono_color(
             &device,
             cmd,
@@ -667,7 +644,6 @@ impl AssetsLoader {
             bytemuck::cast_slice(&vertices),
             &indices,
             false,
-            false,
         );
         let vertices = [
             Pos3Norm3Tan4Tex2::from_pos_tex(-0.5, 0.0, -0.5, 0.0, 0.0),
@@ -683,7 +659,6 @@ impl AssetsLoader {
             on_finish,
             bytemuck::cast_slice(&vertices),
             &indices,
-            false,
             false,
         );
         let image_uv = ViewedImage::from_bc_bytes(
@@ -899,6 +874,7 @@ impl AssetsLoader {
             uniform_bufs_vp,
             swapchain_image_views_storage,
             depth_image_views_storage,
+            storage_bufs_particles,
             image_white,
             image_black,
             image_normal_default,
@@ -922,9 +898,9 @@ impl AssetsLoader {
         self.vi_square.destroy(device, allocator);
         self.image_uv.destroy(device, allocator);
 
-        self.uniform_bufs_vp
-            .iter_mut()
-            .for_each(|buf| buf.destroy(device, allocator));
+        for e in &mut self.uniform_bufs_vp {
+            e.destroy(device, allocator);
+        }
         unsafe {
             for e in &self.swapchain_image_views_storage {
                 device.destroy_image_view(*e, None);
@@ -932,6 +908,9 @@ impl AssetsLoader {
             for e in &self.depth_image_views_storage {
                 device.destroy_image_view(*e, None);
             }
+        }
+        for e in &mut self.storage_bufs_particles {
+            e.destroy(device, allocator);
         }
 
         unsafe {
