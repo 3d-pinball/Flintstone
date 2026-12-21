@@ -1,18 +1,20 @@
-struct Particle {
-    float3 pos;
-    float radius;
-}
-
 [[vk::binding(0, 0)]]
 ConstantBuffer<float4x4> vp;
 
 [[vk::binding(0, 1)]] //set 1 bind 0
+RWTexture2D depth;
+
+[[vk::binding(0, 2)]]
 RWTexture2D color;
 
-// StructuredBuffer<Particle> particles;
+[[vk::binding(0, 3)]]
+StructuredBuffer<float4> particles; // xyz+radius
 
 [compute]
-[numthreads(64, 1, 1)]
+[numthreads(8, 8, 1)]
 void main(uint3 thread_id: SV_DispatchThreadID) {
-    color[thread_id.xy] = float4(1.0 / 64 * thread_id.x, 1.0, 1.0, 1.0);
+    float z = 0.99999;
+    if (z < depth[thread_id.xy].r) {
+        color[thread_id.xy].r = 1.0;
+    }
 }

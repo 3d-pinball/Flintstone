@@ -582,7 +582,7 @@ pub fn create_depth_image(
         1,
         width * height * 4,
         Format::D32_SFLOAT,
-        ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+        ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
         false,
         false,
     );
@@ -602,6 +602,10 @@ pub fn create_depth_image(
                             .level_count(1)
                             .base_array_layer(0)
                             .layer_count(1),
+                    )
+                    .push_next(
+                        &mut ImageViewUsageCreateInfo::default()
+                            .usage(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
                     ),
                 None,
             )
@@ -618,6 +622,31 @@ pub fn create_shader_module(device: &Device, code: &[u32]) -> ShaderModule {
     }
 }
 
+pub fn create_semaphore(device: &Device) -> Semaphore {
+    unsafe {
+        device
+            .create_semaphore(
+                &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
+                None,
+            )
+            .unwrap()
+    }
+}
+
+pub fn create_fence(device: &Device, signaled: bool) ->Fence{
+    unsafe {
+        device
+            .create_fence(
+                &FenceCreateInfo::default().flags(if signaled {
+                    FenceCreateFlags::SIGNALED
+                } else {
+                    FenceCreateFlags::empty()
+                }),
+                None,
+            )
+            .unwrap()
+    }
+}
 pub struct CallbackCollector {
     callbacks: Vec<Box<dyn FnOnce(&Device, &mut Allocator)>>,
 }

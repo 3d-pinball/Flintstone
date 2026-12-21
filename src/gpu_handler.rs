@@ -8,13 +8,14 @@ use ash::vk::{
     AccessFlags2, AttachmentLoadOp, AttachmentStoreOp, ClearColorValue, ClearDepthStencilValue,
     ClearValue, CommandBuffer, CommandBufferAllocateInfo, CommandBufferBeginInfo,
     CommandBufferLevel, CommandBufferSubmitInfo, CommandBufferUsageFlags, CommandPool,
-    CommandPoolCreateFlags, CommandPoolCreateInfo, DependencyFlags, DependencyInfo, Extent2D,
-    Fence, FenceCreateFlags, FenceCreateInfo, Image, ImageAspectFlags, ImageLayout,
-    ImageMemoryBarrier2, ImageSubresourceRange, ImageView, Offset2D, PhysicalDevice,
-    PhysicalDeviceProperties, PipelineBindPoint, PipelineStageFlags2, PresentInfoKHR, Queue,
-    Rect2D, RenderingAttachmentInfo, RenderingInfo, Semaphore, SemaphoreCreateFlags,
-    SemaphoreCreateInfo, SemaphoreSubmitInfo, ShaderStageFlags, SubmitFlags, SubmitInfo2,
-    SurfaceFormatKHR, SurfaceKHR, SwapchainKHR, Viewport,
+    CommandPoolCreateFlags, CommandPoolCreateInfo, ComponentMapping, DependencyFlags,
+    DependencyInfo, Extent2D, Fence, FenceCreateFlags, FenceCreateInfo, Format, Image,
+    ImageAspectFlags, ImageLayout, ImageMemoryBarrier2, ImageSubresourceRange, ImageUsageFlags,
+    ImageView, ImageViewCreateFlags, ImageViewCreateInfo, ImageViewType, ImageViewUsageCreateInfo,
+    Offset2D, PhysicalDevice, PhysicalDeviceProperties, PipelineBindPoint, PipelineStageFlags2,
+    PresentInfoKHR, Queue, Rect2D, RenderingAttachmentInfo, RenderingInfo, Semaphore,
+    SemaphoreCreateFlags, SemaphoreCreateInfo, SemaphoreSubmitInfo, ShaderStageFlags, SubmitFlags,
+    SubmitInfo2, SurfaceFormatKHR, SurfaceKHR, SwapchainKHR, Viewport,
 };
 use ash::{Device, khr, vk};
 use glam::camera::rh;
@@ -53,21 +54,20 @@ pub struct GpuHandler {
     cmd_pool_graphics: CommandPool,
     cmd_pool_compute: Option<CommandPool>,
     cmd_pool_present: Option<CommandPool>,
-    cmd_bufs_physics: Vec<CommandBuffer>,
-    cmd_bufs_render_terrain: Vec<CommandBuffer>,
-    cmd_bufs_render_particles: Vec<CommandBuffer>,
-    cmd_bufs_transfer_layout_to_present: Vec<CommandBuffer>,
-    sems_ready_for_render: Vec<Semaphore>,
-    sems_physics_complete: Vec<Semaphore>,
-    sems_render_terrain_complete: Vec<Semaphore>,
-    sems_render_particles_complete: Vec<Semaphore>,
+    cmd_bufs_physics: [CommandBuffer; 2],
+    cmd_bufs_render_terrain: [CommandBuffer; 2],
+    cmd_bufs_render_particles: [CommandBuffer; 2],
+    cmd_bufs_transfer_layout_to_present: Option<[CommandBuffer; 2]>,
+    sems_ready_for_render: [Semaphore; 2],
+    sems_physics_complete: [Semaphore; 2],
+    sems_render_terrain_complete: [Semaphore; 2],
+    sems_render_particles_complete: Option<[Semaphore; 2]>,
     sems_image_ready_for_present: Vec<Semaphore>,
-    fences_draw_complete: Vec<Fence>,
+    fences_draw_complete: [Fence; 2],
     allocator: Option<Allocator>,
-    depth_images: Vec<GpuImage>,
-    depth_image_views: Vec<ImageView>,
+    depth_images: [GpuImage; 2],
+    depth_image_views: [ImageView; 2],
     should_recreate_swapchain: bool,
-    flight_frame_index: usize,
     assets_loader: AssetsLoader,
     frame_count: u64,
     last_frame_time: f32,
@@ -178,14 +178,14 @@ impl GpuHandler {
                         .command_pool(cmd_pool_graphics)
                         .level(CommandBufferLevel::PRIMARY)
                         .command_buffer_count({
-                            let mut count = config.max_flight_frames * 2;
+                            let mut count = 4;
                             if compute_queue_family == graphics_queue_family {
-                                count += config.max_flight_frames;
+                                count += 2;
                             }
                             if present_queue_family != compute_queue_family
                                 && present_queue_family == graphics_queue_family
                             {
-                                count += config.max_flight_frames;
+                                count += 2;
                             }
                             count
                         }),
@@ -193,14 +193,8 @@ impl GpuHandler {
                 .unwrap()
         };
         let mut it = cmd_bufs_graphics.into_iter();
-        let cmd_bufs_physics = it
-            .by_ref()
-            .take(config.max_flight_frames as usize)
-            .collect::<Vec<_>>();
-        let cmd_bufs_render_terrain = it
-            .by_ref()
-            .take(config.max_flight_frames as usize)
-            .collect::<Vec<_>>();
+        let cmd_bufs_physics = [it.next().unwrap(), it.next().unwrap()];
+        let cmd_bufs_render_terrain = [it.next().unwrap(), it.next().unwrap()];
         let cmd_bufs_render_particles = if compute_queue_family != graphics_queue_family {
             let cmd_bufs_compute = unsafe {
                 device
@@ -208,15 +202,13 @@ impl GpuHandler {
                         &CommandBufferAllocateInfo::default()
                             .command_pool(cmd_pool_compute.unwrap())
                             .level(CommandBufferLevel::PRIMARY)
-                            .command_buffer_count(config.max_flight_frames),
+                            .command_buffer_count(2),
                     )
                     .unwrap()
             };
-            cmd_bufs_compute
+            [cmd_bufs_compute[0], cmd_bufs_compute[1]]
         } else {
-            it.by_ref()
-                .take(config.max_flight_frames as usize)
-                .collect::<Vec<_>>()
+            [it.next().unwrap(), it.next().unwrap()]
         };
         let cmd_bufs_transfer_layout_to_present = if present_queue_family != compute_queue_family {
             if present_queue_family != graphics_queue_family {
@@ -226,95 +218,51 @@ impl GpuHandler {
                             &CommandBufferAllocateInfo::default()
                                 .command_pool(cmd_pool_present.unwrap())
                                 .level(CommandBufferLevel::PRIMARY)
-                                .command_buffer_count(config.max_flight_frames),
+                                .command_buffer_count(2),
                         )
                         .unwrap()
                 };
-                cmd_bufs_present
+                Some([cmd_bufs_present[0], cmd_bufs_present[1]])
             } else {
-                it.by_ref()
-                    .take(config.max_flight_frames as usize)
-                    .collect::<Vec<_>>()
+                Some([it.next().unwrap(), it.next().unwrap()])
             }
         } else {
-            Vec::new()
+            None
         };
 
-        let mut sems_ready_for_render = Vec::with_capacity(config.max_flight_frames as usize);
-        let mut sems_physics_complete = Vec::with_capacity(config.max_flight_frames as usize);
-        let mut sems_render_terrain_complete =
-            Vec::with_capacity(config.max_flight_frames as usize);
-        let mut sems_render_particles_complete = Vec::new();
+        let sems_ready_for_render = [
+            vulkan_helper::create_semaphore(&device),
+            vulkan_helper::create_semaphore(&device),
+        ];
+        let sems_physics_complete = [
+            vulkan_helper::create_semaphore(&device),
+            vulkan_helper::create_semaphore(&device),
+        ];
+        let sems_render_terrain_complete = [
+            vulkan_helper::create_semaphore(&device),
+            vulkan_helper::create_semaphore(&device),
+        ];
+        let sems_render_particles_complete = if compute_queue_family != graphics_queue_family {
+            Some([
+                vulkan_helper::create_semaphore(&device),
+                vulkan_helper::create_semaphore(&device),
+            ])
+        } else {
+            None
+        };
         let mut sems_image_ready_for_present = Vec::with_capacity(swapchain_images.len());
-        let mut fences_draw_complete = Vec::with_capacity(config.max_flight_frames as usize);
-        for _ in 0..config.max_flight_frames {
-            sems_ready_for_render.push(unsafe {
-                device
-                    .create_semaphore(
-                        &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
-                        None,
-                    )
-                    .unwrap()
-            });
-            sems_physics_complete.push(unsafe {
-                device
-                    .create_semaphore(
-                        &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
-                        None,
-                    )
-                    .unwrap()
-            });
-            sems_render_terrain_complete.push(unsafe {
-                device
-                    .create_semaphore(
-                        &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
-                        None,
-                    )
-                    .unwrap()
-            });
-            if compute_queue_family != present_queue_family {
-                sems_render_particles_complete.push(unsafe {
-                    device
-                        .create_semaphore(
-                            &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
-                            None,
-                        )
-                        .unwrap()
-                });
-            }
-            fences_draw_complete.push(unsafe {
-                device
-                    .create_fence(
-                        &FenceCreateInfo::default().flags(FenceCreateFlags::SIGNALED),
-                        None,
-                    )
-                    .unwrap()
-            });
-        }
         for _ in 0..swapchain_images.len() {
-            sems_image_ready_for_present.push(unsafe {
-                device
-                    .create_semaphore(
-                        &SemaphoreCreateInfo::default().flags(SemaphoreCreateFlags::empty()),
-                        None,
-                    )
-                    .unwrap()
-            });
+            sems_image_ready_for_present.push(vulkan_helper::create_semaphore(&device));
         }
+        let fences_draw_complete = [
+            vulkan_helper::create_fence(&device, true),
+            vulkan_helper::create_fence(&device, true),
+        ];
+
         let mut allocator =
             vulkan_helper::create_allocator(vulkan.clone(), device.clone(), phy_dev);
-        let mut depth_images = Vec::with_capacity(config.max_flight_frames as usize);
-        let mut depth_image_views = Vec::with_capacity(config.max_flight_frames as usize);
-        for _ in 0..config.max_flight_frames {
-            let (image, image_view) = vulkan_helper::create_depth_image(
-                &device,
-                &mut allocator,
-                swapchain_extent.width,
-                swapchain_extent.height,
-            );
-            depth_images.push(image);
-            depth_image_views.push(image_view);
-        }
+        let (depth_images, depth_image_views) =
+            Self::create_depth_images(&device, &mut allocator, swapchain_extent);
 
         let cmd_pool_bootstrap = unsafe {
             device
@@ -354,6 +302,7 @@ impl GpuHandler {
             &mut allocator,
             &mut on_finish,
             &swapchain_images,
+            &depth_images,
         );
         unsafe {
             device.end_command_buffer(cmd_buf_bootstrap).unwrap();
@@ -412,7 +361,6 @@ impl GpuHandler {
             depth_images,
             depth_image_views,
             should_recreate_swapchain: false,
-            flight_frame_index: 0,
             assets_loader,
             frame_count: 0,
             last_frame_time: 0.0,
@@ -428,7 +376,7 @@ impl GpuHandler {
         unsafe {
             self.device
                 .wait_for_fences(
-                    &[self.fences_draw_complete[self.flight_frame_index]],
+                    &[self.fences_draw_complete[self.frame_count as usize % 2]],
                     true,
                     u64::MAX,
                 )
@@ -438,7 +386,7 @@ impl GpuHandler {
             self.swapchain_device.acquire_next_image(
                 self.swapchain,
                 u64::MAX,
-                self.sems_ready_for_render[self.flight_frame_index],
+                self.sems_ready_for_render[self.frame_count as usize % 2],
                 Fence::null(),
             )
         };
@@ -448,7 +396,7 @@ impl GpuHandler {
         }
         unsafe {
             self.device
-                .reset_fences(&[self.fences_draw_complete[self.flight_frame_index]])
+                .reset_fences(&[self.fences_draw_complete[self.frame_count as usize % 2]])
                 .unwrap();
         }
         let (image_index, suboptimal) = result.unwrap();
@@ -456,7 +404,7 @@ impl GpuHandler {
             self.should_recreate_swapchain = true;
         }
 
-        let cmd_render_terrain = self.cmd_bufs_render_terrain[self.flight_frame_index];
+        let cmd_render_terrain = self.cmd_bufs_render_terrain[self.frame_count as usize % 2];
         unsafe {
             self.device
                 .begin_command_buffer(
@@ -475,7 +423,7 @@ impl GpuHandler {
                     &[SubmitInfo2::default()
                         .flags(SubmitFlags::empty())
                         .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                            .semaphore(self.sems_ready_for_render[self.flight_frame_index])
+                            .semaphore(self.sems_ready_for_render[self.frame_count as usize % 2])
                             .value(0)
                             // .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                             .stage_mask(PipelineStageFlags2::ALL_COMMANDS)
@@ -484,7 +432,7 @@ impl GpuHandler {
                             .command_buffer(cmd_render_terrain)
                             .device_mask(0)])
                         .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                            .semaphore(self.sems_render_terrain_complete[self.flight_frame_index])
+                            .semaphore(self.sems_render_terrain_complete[self.frame_count as usize % 2])
                             .value(0)
                             // .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                             .stage_mask(PipelineStageFlags2::ALL_COMMANDS)])],
@@ -493,7 +441,7 @@ impl GpuHandler {
                 .unwrap();
         }
 
-        let cmd_render_particles = self.cmd_bufs_render_particles[self.flight_frame_index];
+        let cmd_render_particles = self.cmd_bufs_render_particles[self.frame_count as usize % 2];
         unsafe {
             self.device
                 .begin_command_buffer(
@@ -514,7 +462,7 @@ impl GpuHandler {
                     &[SubmitInfo2::default()
                         .flags(SubmitFlags::empty())
                         .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                            .semaphore(self.sems_render_terrain_complete[self.flight_frame_index])
+                            .semaphore(self.sems_render_terrain_complete[self.frame_count as usize % 2])
                             .value(0)
                             // .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                             .stage_mask(PipelineStageFlags2::ALL_COMMANDS)
@@ -524,7 +472,8 @@ impl GpuHandler {
                             .device_mask(0)])
                         .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
                             .semaphore(if self.compute_queue_family != self.present_queue_family {
-                                self.sems_render_particles_complete[self.flight_frame_index]
+                                self.sems_render_particles_complete.unwrap()
+                                    [self.frame_count as usize % 2]
                             } else {
                                 self.sems_image_ready_for_present[image_index as usize]
                             })
@@ -534,14 +483,14 @@ impl GpuHandler {
                     if self.compute_queue_family != self.present_queue_family {
                         Fence::null()
                     } else {
-                        self.fences_draw_complete[self.flight_frame_index]
+                        self.fences_draw_complete[self.frame_count as usize % 2]
                     },
                 )
                 .unwrap();
         }
         if self.compute_queue_family != self.present_queue_family {
             let cmd_transfer_layout_to_present =
-                self.cmd_bufs_transfer_layout_to_present[self.flight_frame_index];
+                self.cmd_bufs_transfer_layout_to_present.unwrap()[self.frame_count as usize % 2];
             unsafe {
                 self.device
                     .begin_command_buffer(
@@ -563,7 +512,8 @@ impl GpuHandler {
                             .flags(SubmitFlags::empty())
                             .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
                                 .semaphore(
-                                    self.sems_render_particles_complete[self.flight_frame_index],
+                                    self.sems_render_particles_complete.unwrap()
+                                        [self.frame_count as usize % 2],
                                 )
                                 .value(0)
                                 // .stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
@@ -576,7 +526,7 @@ impl GpuHandler {
                                 .semaphore(self.sems_image_ready_for_present[image_index as usize])
                                 .value(0)
                                 .stage_mask(PipelineStageFlags2::ALL_COMMANDS)])],
-                        self.fences_draw_complete[self.flight_frame_index],
+                        self.fences_draw_complete[self.frame_count as usize % 2],
                     )
                     .unwrap();
             }
@@ -590,8 +540,6 @@ impl GpuHandler {
                     .image_indices(&[image_index]),
             )
         };
-        self.flight_frame_index =
-            (self.flight_frame_index + 1) % self.cmd_bufs_render_terrain.len();
         self.frame_count += 1;
 
         if result == Err(vk::Result::ERROR_OUT_OF_DATE_KHR)
@@ -648,25 +596,104 @@ impl GpuHandler {
                 };
             }
         }
-        self.depth_images
-            .drain(..)
-            .for_each(|mut image| image.destroy(&self.device, self.allocator.as_mut().unwrap()));
-        self.depth_image_views
-            .drain(..)
-            .for_each(|image_view| unsafe {
-                self.device.destroy_image_view(image_view, None);
-            });
-
-        for _ in 0..self.cmd_bufs_render_terrain.len() {
-            let (image, image_view) = vulkan_helper::create_depth_image(
-                &self.device,
-                self.allocator.as_mut().unwrap(),
-                self.swapchain_extent.width,
-                self.swapchain_extent.height,
-            );
-            self.depth_images.push(image);
-            self.depth_image_views.push(image_view);
+        for e in &mut self.depth_images {
+            e.destroy(&self.device, self.allocator.as_mut().unwrap());
         }
+        for e in self.depth_image_views {
+            unsafe {
+                self.device.destroy_image_view(e, None);
+            }
+        }
+
+        (self.depth_images, self.depth_image_views) = Self::create_depth_images(
+            &self.device,
+            self.allocator.as_mut().unwrap(),
+            self.swapchain_extent,
+        );
+    }
+
+    fn create_depth_images(
+        device: &Device,
+        allocator: &mut Allocator,
+        swapchain_extent: Extent2D,
+    ) -> ([GpuImage; 2], [ImageView; 2]) {
+        let depth_images = [
+            GpuImage::new(
+                device,
+                allocator,
+                swapchain_extent.width,
+                swapchain_extent.height,
+                1,
+                swapchain_extent.width * swapchain_extent.height * 4,
+                Format::D32_SFLOAT,
+                ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
+                false,
+                false,
+            ),
+            GpuImage::new(
+                device,
+                allocator,
+                swapchain_extent.width,
+                swapchain_extent.height,
+                1,
+                swapchain_extent.width * swapchain_extent.height * 4,
+                Format::D32_SFLOAT,
+                ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
+                false,
+                false,
+            ),
+        ];
+        let depth_image_views = unsafe {
+            [
+                device
+                    .create_image_view(
+                        &ImageViewCreateInfo::default()
+                            .flags(ImageViewCreateFlags::empty())
+                            .image(depth_images[0].image())
+                            .view_type(ImageViewType::TYPE_2D)
+                            .format(Format::D32_SFLOAT)
+                            .components(ComponentMapping::default())
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::DEPTH)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            )
+                            .push_next(
+                                &mut ImageViewUsageCreateInfo::default()
+                                    .usage(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+                            ),
+                        None,
+                    )
+                    .unwrap(),
+                device
+                    .create_image_view(
+                        &ImageViewCreateInfo::default()
+                            .flags(ImageViewCreateFlags::empty())
+                            .image(depth_images[1].image())
+                            .view_type(ImageViewType::TYPE_2D)
+                            .format(Format::D32_SFLOAT)
+                            .components(ComponentMapping::default())
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::DEPTH)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            )
+                            .push_next(
+                                &mut ImageViewUsageCreateInfo::default()
+                                    .usage(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+                            ),
+                        None,
+                    )
+                    .unwrap(),
+            ]
+        };
+        (depth_images, depth_image_views)
     }
 
     pub fn render_terrain(&mut self, cmd: CommandBuffer, image_index: u32) {
@@ -706,7 +733,7 @@ impl GpuHandler {
                             .new_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .image(self.depth_images[self.flight_frame_index].image())
+                            .image(self.depth_images[self.frame_count as usize % 2].image())
                             .subresource_range(
                                 ImageSubresourceRange::default()
                                     .aspect_mask(ImageAspectFlags::DEPTH)
@@ -737,7 +764,7 @@ impl GpuHandler {
                         })])
                     .depth_attachment(
                         &RenderingAttachmentInfo::default()
-                            .image_view(self.depth_image_views[self.flight_frame_index])
+                            .image_view(self.depth_image_views[self.frame_count as usize % 2])
                             .image_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                             .load_op(AttachmentLoadOp::CLEAR)
                             .store_op(AttachmentStoreOp::STORE)
@@ -786,7 +813,7 @@ impl GpuHandler {
             0.1,
             10.0,
         );
-        let uniform_buf = &mut self.assets_loader.uniform_bufs_vp[self.flight_frame_index];
+        let uniform_buf = &mut self.assets_loader.uniform_bufs_vp[self.frame_count as usize % 2];
         uniform_buf.send_data(bytemuck::cast_slice(&(proj * view).to_cols_array()), 0);
         unsafe {
             self.device.cmd_bind_descriptor_sets(
@@ -794,7 +821,7 @@ impl GpuHandler {
                 PipelineBindPoint::GRAPHICS,
                 self.assets_loader.pipeline_layout_pbr,
                 0,
-                &[self.assets_loader.desc_uniform_bufs_vp[self.flight_frame_index]],
+                &[self.assets_loader.desc_uniform_bufs_vp[self.frame_count as usize % 2]],
                 &[],
             );
 
@@ -863,7 +890,7 @@ impl GpuHandler {
                                 .new_layout(ImageLayout::GENERAL)
                                 .src_queue_family_index(self.graphics_queue_family)
                                 .dst_queue_family_index(self.compute_queue_family)
-                                .image(self.depth_images[self.flight_frame_index].image())
+                                .image(self.depth_images[self.frame_count as usize % 2].image())
                                 .subresource_range(
                                     ImageSubresourceRange::default()
                                         .aspect_mask(ImageAspectFlags::DEPTH)
@@ -913,7 +940,7 @@ impl GpuHandler {
                                 .new_layout(ImageLayout::GENERAL)
                                 .src_queue_family_index(self.graphics_queue_family)
                                 .dst_queue_family_index(self.compute_queue_family)
-                                .image(self.depth_images[self.flight_frame_index].image())
+                                .image(self.depth_images[self.frame_count as usize % 2].image())
                                 .subresource_range(
                                     ImageSubresourceRange::default()
                                         .aspect_mask(ImageAspectFlags::DEPTH)
@@ -956,16 +983,13 @@ impl GpuHandler {
                                         | PipelineStageFlags2::LATE_FRAGMENT_TESTS,
                                 )
                                 .src_access_mask(AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
-                                .dst_stage_mask(
-                                    PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                                        | PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                                )
-                                .dst_access_mask(AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                                .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                                .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
                                 .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                                .new_layout(ImageLayout::GENERAL)
                                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                .image(self.depth_images[self.flight_frame_index].image())
+                                .image(self.depth_images[self.frame_count as usize % 2].image())
                                 .subresource_range(
                                     ImageSubresourceRange::default()
                                         .aspect_mask(ImageAspectFlags::DEPTH)
@@ -994,12 +1018,18 @@ impl GpuHandler {
                     .pipeline_layout_compute_render_particles_to_depth,
                 0,
                 &[
-                    self.assets_loader.desc_compute_uniform_bufs_vp[self.flight_frame_index],
+                    self.assets_loader.desc_compute_uniform_bufs_vp[self.frame_count as usize % 2],
+                    self.assets_loader.desc_compute_depth_images[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_swapchain_images[image_index as usize],
                 ],
                 &[],
             );
-            self.device.cmd_dispatch(cmd, 1, 1, 1);
+            self.device.cmd_dispatch(
+                cmd,
+                self.swapchain_extent.width / 8,
+                self.swapchain_extent.height / 8,
+                1,
+            );
         }
 
         if self.compute_queue_family != self.present_queue_family {
@@ -1109,8 +1139,10 @@ impl GpuHandler {
             for e in &self.sems_render_terrain_complete {
                 self.device.destroy_semaphore(*e, None);
             }
-            for e in &self.sems_render_particles_complete {
-                self.device.destroy_semaphore(*e, None);
+            if let Some(sems) = &self.sems_render_particles_complete{
+                for e in sems {
+                    self.device.destroy_semaphore(*e, None);
+                }
             }
             for e in &self.sems_image_ready_for_present {
                 self.device.destroy_semaphore(*e, None);

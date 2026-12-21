@@ -2,6 +2,7 @@ use crate::config_loader::ConfigLoader;
 use crate::create_shader_module;
 use crate::vulkan_helper::CallbackCollector;
 use crate::wrappers::allocated_buffer::AllocatedBuffer;
+use crate::wrappers::gpu_image::GpuImage;
 use crate::wrappers::pods::{Pos3Norm3Tan4Tex2, PushDataModelTarget};
 use crate::wrappers::vi_buffer::VIBuffer;
 use crate::wrappers::viewed_image::ViewedImage;
@@ -51,8 +52,10 @@ pub struct AssetsLoader {
     pub pipeline_compute_render_particles_to_depth: Pipeline,
     pub sampler: Sampler,
     pub desc_pool: DescriptorPool,
-    pub uniform_bufs_vp: Vec<AllocatedBuffer>,
+    pub uniform_bufs_vp: [AllocatedBuffer; 2],
     pub swapchain_image_views_storage: Vec<ImageView>,
+    pub depth_image_views_storage: [ImageView; 2],
+    // pub storage_bufs_particles: Vec<> TODO
     pub image_white: ViewedImage,
     pub image_black: ViewedImage,
     pub image_normal_default: ViewedImage,
@@ -61,9 +64,10 @@ pub struct AssetsLoader {
     pub vi_square: VIBuffer,
     pub image_uv: ViewedImage,
     pub desc_material_ground: DescriptorSet,
-    pub desc_uniform_bufs_vp: Vec<DescriptorSet>,
-    pub desc_compute_uniform_bufs_vp: Vec<DescriptorSet>,
-    pub desc_compute_swapchain_images:Vec<DescriptorSet>
+    pub desc_uniform_bufs_vp: [DescriptorSet; 2],
+    pub desc_compute_uniform_bufs_vp: [DescriptorSet; 2],
+    pub desc_compute_swapchain_images: Vec<DescriptorSet>,
+    pub desc_compute_depth_images: [DescriptorSet; 2],
 }
 
 impl AssetsLoader {
@@ -74,7 +78,8 @@ impl AssetsLoader {
         cmd: CommandBuffer,
         allocator: &mut Allocator,
         on_finish: &mut CallbackCollector,
-        swapchain_images: &Vec<Image>,
+        swapchain_images: &[Image],
+        depth_images: &[GpuImage],
     ) -> Self {
         let desc_layout_vp = unsafe {
             device
@@ -394,7 +399,7 @@ impl AssetsLoader {
                         .pool_sizes(&[
                             DescriptorPoolSize::default()
                                 .ty(DescriptorType::UNIFORM_BUFFER)
-                                .descriptor_count(config.max_flight_frames),
+                                .descriptor_count(1024),
                             DescriptorPoolSize::default()
                                 .ty(DescriptorType::COMBINED_IMAGE_SAMPLER)
                                 // .descriptor_count(2),
@@ -417,9 +422,8 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let mut uniform_bufs_vp = Vec::with_capacity(config.max_flight_frames as usize);
-        for _ in 0..config.max_flight_frames {
-            uniform_bufs_vp.push(AllocatedBuffer::new(
+        let uniform_bufs_vp = [
+            AllocatedBuffer::new(
                 device,
                 allocator,
                 size_of::<Mat4>() as DeviceSize,
@@ -427,8 +431,17 @@ impl AssetsLoader {
                 MemoryLocation::CpuToGpu,
                 true,
                 false,
-            ));
-        }
+            ),
+            AllocatedBuffer::new(
+                device,
+                allocator,
+                size_of::<Mat4>() as DeviceSize,
+                BufferUsageFlags::UNIFORM_BUFFER,
+                MemoryLocation::CpuToGpu,
+                true,
+                false,
+            ),
+        ];
         let mut swapchain_image_views_storage = Vec::with_capacity(swapchain_images.len());
         for image in swapchain_images {
             swapchain_image_views_storage.push(unsafe {
@@ -457,6 +470,56 @@ impl AssetsLoader {
                     .unwrap()
             });
         }
+        let depth_image_views_storage = unsafe {
+            [
+                device
+                    .create_image_view(
+                        &ImageViewCreateInfo::default()
+                            .flags(ImageViewCreateFlags::empty())
+                            .image(depth_images[0].image())
+                            .view_type(ImageViewType::TYPE_2D)
+                            .format(Format::D32_SFLOAT)
+                            .components(ComponentMapping::default())
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::DEPTH)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            )
+                            .push_next(
+                                &mut ImageViewUsageCreateInfo::default()
+                                    .usage(ImageUsageFlags::STORAGE),
+                            ),
+                        None,
+                    )
+                    .unwrap(),
+                device
+                    .create_image_view(
+                        &ImageViewCreateInfo::default()
+                            .flags(ImageViewCreateFlags::empty())
+                            .image(depth_images[1].image())
+                            .view_type(ImageViewType::TYPE_2D)
+                            .format(Format::D32_SFLOAT)
+                            .components(ComponentMapping::default())
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::DEPTH)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            )
+                            .push_next(
+                                &mut ImageViewUsageCreateInfo::default()
+                                    .usage(ImageUsageFlags::STORAGE),
+                            ),
+                        None,
+                    )
+                    .unwrap(),
+            ]
+        };
         let image_white = ViewedImage::from_mono_color(
             &device,
             cmd,
@@ -641,27 +704,26 @@ impl AssetsLoader {
                 )
                 .unwrap()[0]
         };
-        let desc_uniform_bufs_vp = unsafe {
+        let v = unsafe {
             device
                 .allocate_descriptor_sets(
                     &DescriptorSetAllocateInfo::default()
                         .descriptor_pool(desc_pool)
-                        .set_layouts(&vec![desc_layout_vp; config.max_flight_frames as usize]),
+                        .set_layouts(&[desc_layout_vp; 2]),
                 )
                 .unwrap()
         };
-        let desc_compute_uniform_bufs_vp = unsafe {
+        let desc_uniform_bufs_vp = [v[0], v[1]];
+        let v = unsafe {
             device
                 .allocate_descriptor_sets(
                     &DescriptorSetAllocateInfo::default()
                         .descriptor_pool(desc_pool)
-                        .set_layouts(&vec![
-                            desc_layout_compute_vp;
-                            config.max_flight_frames as usize
-                        ]),
+                        .set_layouts(&[desc_layout_compute_vp; 2]),
                 )
                 .unwrap()
         };
+        let desc_compute_uniform_bufs_vp = [v[0], v[1]];
         let desc_compute_swapchain_images = unsafe {
             device
                 .allocate_descriptor_sets(
@@ -671,6 +733,17 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
+        let v = unsafe {
+            device
+                .allocate_descriptor_sets(
+                    &DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(&[desc_layout_compute_depth; 2]),
+                )
+                .unwrap()
+        };
+        let desc_compute_depth_images = [v[0], v[1]];
+
         unsafe {
             device.update_descriptor_sets(
                 &[
@@ -762,7 +835,7 @@ impl AssetsLoader {
                 ],
                 &[],
             );
-            for i in 0..config.max_flight_frames as usize {
+            for i in 0..2 {
                 device.update_descriptor_sets(
                     &[
                         WriteDescriptorSet::default()
@@ -783,6 +856,15 @@ impl AssetsLoader {
                                 .buffer(uniform_bufs_vp[i].buffer())
                                 .offset(0)
                                 .range(size_of::<Mat4>() as DeviceSize)]),
+                        WriteDescriptorSet::default()
+                            .dst_set(desc_compute_depth_images[i])
+                            .dst_binding(0)
+                            .dst_array_element(0)
+                            .descriptor_type(DescriptorType::STORAGE_IMAGE)
+                            .image_info(&[DescriptorImageInfo::default()
+                                .sampler(sampler)
+                                .image_view(depth_image_views_storage[i])
+                                .image_layout(ImageLayout::GENERAL)]),
                     ],
                     &[],
                 );
@@ -816,6 +898,7 @@ impl AssetsLoader {
             desc_pool,
             uniform_bufs_vp,
             swapchain_image_views_storage,
+            depth_image_views_storage,
             image_white,
             image_black,
             image_normal_default,
@@ -826,7 +909,8 @@ impl AssetsLoader {
             desc_material_ground,
             desc_uniform_bufs_vp,
             desc_compute_uniform_bufs_vp,
-            desc_compute_swapchain_images
+            desc_compute_swapchain_images,
+            desc_compute_depth_images,
         }
     }
 
@@ -838,14 +922,17 @@ impl AssetsLoader {
         self.vi_square.destroy(device, allocator);
         self.image_uv.destroy(device, allocator);
 
+        self.uniform_bufs_vp
+            .iter_mut()
+            .for_each(|buf| buf.destroy(device, allocator));
         unsafe {
             for e in &self.swapchain_image_views_storage {
                 device.destroy_image_view(*e, None);
             }
+            for e in &self.depth_image_views_storage {
+                device.destroy_image_view(*e, None);
+            }
         }
-        self.uniform_bufs_vp
-            .iter_mut()
-            .for_each(|buf| buf.destroy(device, allocator));
 
         unsafe {
             device.destroy_descriptor_pool(self.desc_pool, None);
