@@ -3,7 +3,6 @@ use crate::config_loader::ConfigLoader;
 use crate::vulkan_helper;
 use crate::vulkan_helper::CallbackCollector;
 use crate::wrappers::gpu_image::GpuImage;
-use crate::wrappers::pods::PushDataModelTarget;
 use ash::vk::{
     AccessFlags2, AttachmentLoadOp, AttachmentStoreOp, ClearColorValue, ClearDepthStencilValue,
     ClearValue, CommandBuffer, CommandBufferAllocateInfo, CommandBufferBeginInfo,
@@ -805,7 +804,7 @@ impl GpuHandler {
                 cmd,
                 self.assets_loader.pipeline_layout_pbr,
                 ShaderStageFlags::VERTEX,
-                offset_of!(PushDataModelTarget, model) as u32,
+                0,
                 bytemuck::cast_slice(&model.to_cols_array()),
             );
             self.device.cmd_draw_indexed(
@@ -985,13 +984,21 @@ impl GpuHandler {
                     self.assets_loader.desc_compute_uniform_bufs_vp[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_depth_images[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_swapchain_images[image_index as usize],
+                    self.assets_loader.desc_compute_storage_bufs_particles[0]
                 ],
                 &[],
             );
+            self.device.cmd_push_constants(
+                cmd,
+                self.assets_loader.pipeline_layout_compute_render_particles_to_depth,
+                ShaderStageFlags::COMPUTE,
+                0,
+                bytemuck::cast_slice(&[262144]),
+            );
             self.device.cmd_dispatch(
                 cmd,
-                self.swapchain_extent.width / 8,
-                self.swapchain_extent.height / 8,
+                262144u32.div_ceil(64),
+                1,
                 1,
             );
         }

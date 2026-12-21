@@ -8,7 +8,7 @@ impl ConfigLoader {
     pub fn new() -> Self {
         Self {
             enable_sampler_anisotropy: true,
-            max_particle_count: 1024
+            max_particle_count: 262144
         }
     }
 }

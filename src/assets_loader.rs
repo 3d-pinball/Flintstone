@@ -4,7 +4,7 @@ use crate::vulkan_helper::CallbackCollector;
 use crate::wrappers::allocated_buffer::AllocatedBuffer;
 use crate::wrappers::gpu_buffer::GpuBuffer;
 use crate::wrappers::gpu_image::GpuImage;
-use crate::wrappers::pods::{Pos3Norm3Tan4Tex2, PushDataModelTarget};
+use crate::wrappers::pods::{Pos3Norm3Tan4Tex2};
 use crate::wrappers::vi_buffer::VIBuffer;
 use crate::wrappers::viewed_image::ViewedImage;
 use crate::wrappers::wrapped_uniform_buffer::WrappedUniformBuffer;
@@ -35,7 +35,7 @@ use ash::vk::{
     VertexInputAttributeDescription, VertexInputBindingDescription, VertexInputRate,
     WriteDescriptorSet, WriteDescriptorSetInlineUniformBlock,
 };
-use glam::Mat4;
+use glam::{Mat4, Vec4};
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::Allocator;
 use include_bytes_aligned::include_bytes_aligned;
@@ -48,6 +48,7 @@ pub struct AssetsLoader {
     pub desc_layout_compute_vp: DescriptorSetLayout,
     pub desc_layout_compute_depth: DescriptorSetLayout,
     pub desc_layout_compute_color: DescriptorSetLayout,
+    pub desc_layout_compute_particles: DescriptorSetLayout,
     pub pipeline_layout_pbr: PipelineLayout,
     pub pipeline_layout_compute_render_particles_to_depth: PipelineLayout,
     pub pipeline_pbr: Pipeline,
@@ -70,6 +71,7 @@ pub struct AssetsLoader {
     pub desc_compute_uniform_bufs_vp: [DescriptorSet; 2],
     pub desc_compute_swapchain_images: Vec<DescriptorSet>,
     pub desc_compute_depth_images: [DescriptorSet; 2],
+    pub desc_compute_storage_bufs_particles: [DescriptorSet; 2],
 }
 
 impl AssetsLoader {
@@ -195,6 +197,20 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
+        let desc_layout_compute_particles = unsafe {
+            device
+                .create_descriptor_set_layout(
+                    &DescriptorSetLayoutCreateInfo::default()
+                        .flags(DescriptorSetLayoutCreateFlags::empty())
+                        .bindings(&[DescriptorSetLayoutBinding::default()
+                            .binding(0)
+                            .descriptor_type(DescriptorType::STORAGE_BUFFER)
+                            .descriptor_count(1)
+                            .stage_flags(ShaderStageFlags::COMPUTE)]),
+                    None,
+                )
+                .unwrap()
+        };
         let module_pbr = create_shader_module!(&device, "pbr");
         let module_compute_render_particles_to_depth =
             create_shader_module!(&device, "compute_render_particles_to_depth");
@@ -206,7 +222,7 @@ impl AssetsLoader {
                         .push_constant_ranges(&[PushConstantRange::default()
                             .stage_flags(ShaderStageFlags::VERTEX)
                             .offset(0)
-                            .size(size_of::<PushDataModelTarget>() as u32)]),
+                            .size(size_of::<[f32;16]>() as u32)]),
                     None,
                 )
                 .unwrap()
@@ -219,8 +235,12 @@ impl AssetsLoader {
                             desc_layout_compute_vp,
                             desc_layout_compute_depth,
                             desc_layout_compute_color,
+                            desc_layout_compute_particles
                         ])
-                        .push_constant_ranges(&[]),
+                        .push_constant_ranges(&[PushConstantRange::default()
+                            .stage_flags(ShaderStageFlags::COMPUTE)
+                            .offset(0)
+                            .size(size_of::<u32>() as u32)]),
                     None,
                 )
                 .unwrap()
@@ -487,7 +507,7 @@ impl AssetsLoader {
                 )
                 .unwrap()
         });
-        let storage_bufs_particles = array::from_fn(|_| {
+        let mut storage_bufs_particles = array::from_fn(|_| {
             GpuBuffer::new(
                 device,
                 allocator,
@@ -497,6 +517,22 @@ impl AssetsLoader {
                 false,
             )
         });
+        let particles = Vec::from_fn(config.max_particle_count as usize, |i| {
+            [
+                (i % 64) as f32 * 0.1,
+                (i % 4096 / 64) as f32 * 0.1,
+                (i / 4096) as f32 * 0.1,
+                0.02,
+            ]
+        });
+        storage_bufs_particles[0].send_data_to_gpu(
+            device,
+            cmd,
+            allocator,
+            on_finish,
+            bytemuck::cast_slice(&particles),
+            0,
+        );
         let image_white = ViewedImage::from_mono_color(
             &device,
             cmd,
@@ -718,7 +754,16 @@ impl AssetsLoader {
                 .unwrap()
         };
         let desc_compute_depth_images = [v[0], v[1]];
-
+        let v = unsafe {
+            device
+                .allocate_descriptor_sets(
+                    &DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(&[desc_layout_compute_particles; 2]),
+                )
+                .unwrap()
+        };
+        let desc_compute_storage_bufs_particles = [v[0], v[1]];
         unsafe {
             device.update_descriptor_sets(
                 &[
@@ -840,6 +885,18 @@ impl AssetsLoader {
                                 .sampler(sampler)
                                 .image_view(depth_image_views_storage[i])
                                 .image_layout(ImageLayout::GENERAL)]),
+                        WriteDescriptorSet::default()
+                            .dst_set(desc_compute_storage_bufs_particles[i])
+                            .dst_binding(0)
+                            .dst_array_element(0)
+                            .descriptor_type(DescriptorType::STORAGE_BUFFER)
+                            .buffer_info(&[DescriptorBufferInfo::default()
+                                .buffer(storage_bufs_particles[i].buffer())
+                                .offset(0)
+                                .range(
+                                    (config.max_particle_count * size_of::<[f32; 4]>() as u32)
+                                        as DeviceSize,
+                                )]),
                     ],
                     &[],
                 );
@@ -865,6 +922,7 @@ impl AssetsLoader {
             desc_layout_compute_vp,
             desc_layout_compute_depth,
             desc_layout_compute_color,
+            desc_layout_compute_particles,
             pipeline_layout_pbr,
             pipeline_layout_compute_render_particles_to_depth,
             pipeline_pbr,
@@ -887,6 +945,7 @@ impl AssetsLoader {
             desc_compute_uniform_bufs_vp,
             desc_compute_swapchain_images,
             desc_compute_depth_images,
+            desc_compute_storage_bufs_particles,
         }
     }
 
@@ -928,6 +987,7 @@ impl AssetsLoader {
             device.destroy_descriptor_set_layout(self.desc_layout_compute_vp, None);
             device.destroy_descriptor_set_layout(self.desc_layout_compute_depth, None);
             device.destroy_descriptor_set_layout(self.desc_layout_compute_color, None);
+            device.destroy_descriptor_set_layout(self.desc_layout_compute_particles, None);
         }
     }
 }

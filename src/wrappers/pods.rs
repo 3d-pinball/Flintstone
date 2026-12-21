@@ -41,11 +41,3 @@ pub struct Pos4Norm4Tan4 {
 
 unsafe impl Zeroable for Pos4Norm4Tan4 {}
 unsafe impl Pod for Pos4Norm4Tan4 {}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PushDataModelTarget {
-    pub model: [f32; 16],
-}
-unsafe impl Zeroable for PushDataModelTarget {}
-unsafe impl Pod for PushDataModelTarget {}
