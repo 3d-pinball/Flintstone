@@ -45,7 +45,7 @@ pub fn create_vulkan(
             app_version.2,
             app_version.3,
         ))
-        .engine_name(c"Whelm")
+        .engine_name(c"Flintstone")
         .engine_version(vk::make_api_version(
             app_version.0,
             app_version.1,
@@ -143,9 +143,10 @@ pub fn choose_physical_device(
                 CStr::from_ptr(e.extension_name.as_ptr()) == vk::KHR_SWAPCHAIN_NAME
             })
             || !(features.features.sampler_anisotropy == vk::TRUE
+                && features.features.shader_int64 == vk::TRUE
                 && features_vk11.shader_draw_parameters == vk::TRUE
                 && features_vk12.buffer_device_address == vk::TRUE
-                && features_vk12.timeline_semaphore == vk::TRUE
+                && features_vk12.shader_buffer_int64_atomics == vk::TRUE
                 && features_vk13.dynamic_rendering == vk::TRUE
                 && features_vk13.synchronization2 == vk::TRUE
                 && features_vk13.inline_uniform_block == vk::TRUE
@@ -288,7 +289,11 @@ pub fn create_device(
                 ])
                 .push_next(
                     &mut PhysicalDeviceFeatures2::default()
-                        .features(PhysicalDeviceFeatures::default().sampler_anisotropy(true))
+                        .features(
+                            PhysicalDeviceFeatures::default()
+                                .sampler_anisotropy(true)
+                                .shader_int64(true),
+                        )
                         .push_next(
                             &mut PhysicalDeviceVulkan11Features::default()
                                 .shader_draw_parameters(true),
@@ -296,7 +301,7 @@ pub fn create_device(
                         .push_next(
                             &mut PhysicalDeviceVulkan12Features::default()
                                 .buffer_device_address(true)
-                                .timeline_semaphore(true),
+                                .shader_buffer_int64_atomics(true),
                         )
                         .push_next(
                             &mut PhysicalDeviceVulkan13Features::default()
@@ -632,7 +637,7 @@ pub fn create_semaphore(device: &Device) -> Semaphore {
     }
 }
 
-pub fn create_fence(device: &Device, signaled: bool) ->Fence{
+pub fn create_fence(device: &Device, signaled: bool) -> Fence {
     unsafe {
         device
             .create_fence(

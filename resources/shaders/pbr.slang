@@ -16,11 +16,17 @@ struct PushData {
     float4x4 model;
 }
 
+struct UniformVP {
+    float4x4 view;
+    float4x4 proj;
+    float4x4 vp_inv;
+}
+
 [[vk::push_constant]]
 ConstantBuffer<PushData> push_data;
 
 [[vk::binding(0, 0)]]
-ConstantBuffer<float4x4> vp;
+ConstantBuffer<UniformVP> vp;
 
 [[vk::binding(0, 1)]] //set 1 bind 0
 ConstantBuffer<Sampler2D> texture_color;
@@ -52,7 +58,7 @@ ConstantBuffer<float> occlusion_strength;
 [shader("vertex")]
 VertexOutput vertMain(VertexInput input, uint vertex_id: SV_VertexID) {
     float3 pos = input.pos;
-    return VertexOutput(mul(vp, mul(push_data.model, float4(pos, 1.0))), input.normal, input.tangent, input.tex);
+    return VertexOutput(mul(vp.proj, mul(vp.view, mul(push_data.model, float4(pos, 1.0)))), input.normal, input.tangent, input.tex);
 }
 
 [shader("fragment")]

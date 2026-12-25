@@ -41,3 +41,23 @@ pub struct Pos4Norm4Tan4 {
 
 unsafe impl Zeroable for Pos4Norm4Tan4 {}
 unsafe impl Pod for Pos4Norm4Tan4 {}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UniformVP {
+    pub view: [f32; 16],
+    pub proj: [f32; 16],
+    pub vp_inv: [f32; 16],
+}
+
+unsafe impl Zeroable for UniformVP {}
+unsafe impl Pod for UniformVP {}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Particle{
+    pub pos_radius:[f32;4],
+    pub color: [f32;4],
+}
+unsafe impl Zeroable for Particle {}
+unsafe impl Pod for Particle {}

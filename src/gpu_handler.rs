@@ -3,6 +3,7 @@ use crate::config_loader::ConfigLoader;
 use crate::vulkan_helper;
 use crate::vulkan_helper::CallbackCollector;
 use crate::wrappers::gpu_image::GpuImage;
+use crate::wrappers::pods::UniformVP;
 use ash::vk::{
     AccessFlags2, AttachmentLoadOp, AttachmentStoreOp, ClearColorValue, ClearDepthStencilValue,
     ClearValue, CommandBuffer, CommandBufferAllocateInfo, CommandBufferBeginInfo,
@@ -300,6 +301,7 @@ impl GpuHandler {
             &mut on_finish,
             &swapchain_images,
             &depth_images,
+            swapchain_extent,
         );
         unsafe {
             device.end_command_buffer(cmd_buf_bootstrap).unwrap();
@@ -773,11 +775,19 @@ impl GpuHandler {
         let proj = rh::proj::vulkan::perspective(
             45.0,
             self.swapchain_extent.width as f32 / self.swapchain_extent.height as f32,
-            0.1,
-            10.0,
+            0.01,
+            100.0,
         );
-        let uniform_buf = &mut self.assets_loader.uniform_bufs_vp[self.frame_count as usize % 2];
-        uniform_buf.send_data(bytemuck::cast_slice(&(proj * view).to_cols_array()), 0);
+        let vp_inv = (proj * view).inverse();
+        let uniform_buf_vp = &mut self.assets_loader.uniform_bufs_vp[self.frame_count as usize % 2];
+        uniform_buf_vp.send_data(
+            bytemuck::cast_slice(&[UniformVP {
+                view: view.to_cols_array(),
+                proj: proj.to_cols_array(),
+                vp_inv: vp_inv.to_cols_array(),
+            }]),
+            0,
+        );
         unsafe {
             self.device.cmd_bind_descriptor_sets(
                 cmd,
@@ -984,23 +994,21 @@ impl GpuHandler {
                     self.assets_loader.desc_compute_uniform_bufs_vp[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_depth_images[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_swapchain_images[image_index as usize],
-                    self.assets_loader.desc_compute_storage_bufs_particles[0]
+                    self.assets_loader.desc_compute_storage_bufs_particles[0],
+                    self.assets_loader.desc_compute_storage_bufs_particle_depth
+                        [self.frame_count as usize % 2],
                 ],
                 &[],
             );
             self.device.cmd_push_constants(
                 cmd,
-                self.assets_loader.pipeline_layout_compute_render_particles_to_depth,
+                self.assets_loader
+                    .pipeline_layout_compute_render_particles_to_depth,
                 ShaderStageFlags::COMPUTE,
                 0,
                 bytemuck::cast_slice(&[262144]),
             );
-            self.device.cmd_dispatch(
-                cmd,
-                262144u32.div_ceil(64),
-                1,
-                1,
-            );
+            self.device.cmd_dispatch(cmd, 262144u32.div_ceil(64), 1, 1);
         }
 
         if self.compute_queue_family != self.present_queue_family {
