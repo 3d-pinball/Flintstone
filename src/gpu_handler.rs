@@ -5,11 +5,11 @@ use crate::vulkan_helper::CallbackCollector;
 use crate::wrappers::gpu_image::GpuImage;
 use crate::wrappers::pods::UniformVP;
 use ash::vk::{
-    AccessFlags2, AttachmentLoadOp, AttachmentStoreOp, ClearColorValue, ClearDepthStencilValue,
-    ClearValue, CommandBuffer, CommandBufferAllocateInfo, CommandBufferBeginInfo,
-    CommandBufferLevel, CommandBufferSubmitInfo, CommandBufferUsageFlags, CommandPool,
-    CommandPoolCreateFlags, CommandPoolCreateInfo, ComponentMapping, DependencyFlags,
-    DependencyInfo, Extent2D, Fence, FenceCreateFlags, FenceCreateInfo, Format, Image,
+    AccessFlags2, AttachmentLoadOp, AttachmentStoreOp, BufferMemoryBarrier2, ClearColorValue,
+    ClearDepthStencilValue, ClearValue, CommandBuffer, CommandBufferAllocateInfo,
+    CommandBufferBeginInfo, CommandBufferLevel, CommandBufferSubmitInfo, CommandBufferUsageFlags,
+    CommandPool, CommandPoolCreateFlags, CommandPoolCreateInfo, ComponentMapping, DependencyFlags,
+    DependencyInfo, DeviceSize, Extent2D, Fence, FenceCreateFlags, FenceCreateInfo, Format, Image,
     ImageAspectFlags, ImageLayout, ImageMemoryBarrier2, ImageSubresourceRange, ImageUsageFlags,
     ImageView, ImageViewCreateFlags, ImageViewCreateInfo, ImageViewType, ImageViewUsageCreateInfo,
     Offset2D, PhysicalDevice, PhysicalDeviceProperties, PipelineBindPoint, PipelineStageFlags2,
@@ -109,7 +109,15 @@ impl GpuHandler {
             (present_queue, present_queue_family),
             _,
             compute,
-        ) = vulkan_helper::create_device(&vulkan, phy_dev, &surface_loader, surface, false, true);
+        ) = vulkan_helper::create_device(
+            &vulkan,
+            phy_dev,
+            &surface_loader,
+            surface,
+            false,
+            true,
+            config.use_graphics_queue_compute,
+        );
         let (compute_queue, compute_queue_family) = compute.unwrap();
         let (
             swapchain,
@@ -300,7 +308,7 @@ impl GpuHandler {
             &mut allocator,
             &mut on_finish,
             &swapchain_images,
-            &depth_images,
+            &depth_image_views,
             swapchain_extent,
         );
         unsafe {
@@ -629,8 +637,7 @@ impl GpuHandler {
                 1,
                 swapchain_extent.width * swapchain_extent.height * 4,
                 Format::D32_SFLOAT,
-                ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
-                false,
+                ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::SAMPLED,
             )
         });
         let depth_image_views = array::from_fn(|i| unsafe {
@@ -649,10 +656,6 @@ impl GpuHandler {
                                 .level_count(1)
                                 .base_array_layer(0)
                                 .layer_count(1),
-                        )
-                        .push_next(
-                            &mut ImageViewUsageCreateInfo::default()
-                                .usage(ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
                         ),
                     None,
                 )
@@ -879,6 +882,16 @@ impl GpuHandler {
     }
 
     pub fn render_particles(&mut self, cmd: CommandBuffer, image_index: u32) {
+        unsafe {
+            self.device.cmd_fill_buffer(
+                cmd,
+                self.assets_loader.storage_bufs_particle_depth[self.frame_count as usize % 2]
+                    .buffer(),
+                0,
+                (self.swapchain_extent.width * self.swapchain_extent.height * 8) as DeviceSize,
+                0xFFFFFFFF,
+            );
+        }
         if self.graphics_queue_family != self.compute_queue_family {
             unsafe {
                 self.device.cmd_pipeline_barrier2(
@@ -908,9 +921,9 @@ impl GpuHandler {
                                 .src_stage_mask(PipelineStageFlags2::NONE)
                                 .src_access_mask(AccessFlags2::NONE)
                                 .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+                                .dst_access_mask(AccessFlags2::SHADER_SAMPLED_READ)
                                 .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::GENERAL)
+                                .new_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                                 .src_queue_family_index(self.graphics_queue_family)
                                 .dst_queue_family_index(self.compute_queue_family)
                                 .image(self.depth_images[self.frame_count as usize % 2].image())
@@ -922,7 +935,24 @@ impl GpuHandler {
                                         .base_array_layer(0)
                                         .layer_count(1),
                                 ),
-                        ]),
+                        ])
+                        .buffer_memory_barriers(&[BufferMemoryBarrier2::default()
+                            .src_stage_mask(PipelineStageFlags2::CLEAR)
+                            .src_access_mask(AccessFlags2::TRANSFER_WRITE)
+                            .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                            .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+                            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                            .buffer(
+                                self.assets_loader.storage_bufs_particle_depth
+                                    [self.frame_count as usize % 2]
+                                    .buffer(),
+                            )
+                            .offset(0)
+                            .size(
+                                (self.swapchain_extent.width * self.swapchain_extent.height * 8)
+                                    as DeviceSize,
+                            )]),
                 );
             }
         } else {
@@ -957,9 +987,9 @@ impl GpuHandler {
                                 )
                                 .src_access_mask(AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
                                 .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+                                .dst_access_mask(AccessFlags2::SHADER_SAMPLED_READ)
                                 .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::GENERAL)
+                                .new_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                                 .image(self.depth_images[self.frame_count as usize % 2].image())
@@ -971,7 +1001,24 @@ impl GpuHandler {
                                         .base_array_layer(0)
                                         .layer_count(1),
                                 ),
-                        ]),
+                        ])
+                        .buffer_memory_barriers(&[BufferMemoryBarrier2::default()
+                            .src_stage_mask(PipelineStageFlags2::CLEAR)
+                            .src_access_mask(AccessFlags2::TRANSFER_WRITE)
+                            .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                            .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+                            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                            .buffer(
+                                self.assets_loader.storage_bufs_particle_depth
+                                    [self.frame_count as usize % 2]
+                                    .buffer(),
+                            )
+                            .offset(0)
+                            .size(
+                                (self.swapchain_extent.width * self.swapchain_extent.height * 8)
+                                    as DeviceSize,
+                            )]),
                 );
             }
         }
@@ -992,9 +1039,8 @@ impl GpuHandler {
                 0,
                 &[
                     self.assets_loader.desc_compute_uniform_bufs_vp[self.frame_count as usize % 2],
-                    self.assets_loader.desc_compute_depth_images[self.frame_count as usize % 2],
-                    self.assets_loader.desc_compute_swapchain_images[image_index as usize],
                     self.assets_loader.desc_compute_storage_bufs_particles[0],
+                    self.assets_loader.desc_compute_depth_images[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_storage_bufs_particle_depth
                         [self.frame_count as usize % 2],
                 ],
@@ -1009,6 +1055,54 @@ impl GpuHandler {
                 bytemuck::cast_slice(&[262144]),
             );
             self.device.cmd_dispatch(cmd, 262144u32.div_ceil(64), 1, 1);
+
+            self.device.cmd_pipeline_barrier2(
+                cmd,
+                &DependencyInfo::default()
+                    .dependency_flags(DependencyFlags::empty())
+                    .buffer_memory_barriers(&[BufferMemoryBarrier2::default()
+                        .src_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                        .src_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+                        .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                        .dst_access_mask(AccessFlags2::SHADER_STORAGE_READ)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .buffer(
+                            self.assets_loader.storage_bufs_particle_depth
+                                [self.frame_count as usize % 2]
+                                .buffer(),
+                        )
+                        .offset(0)
+                        .size(
+                            (self.swapchain_extent.width * self.swapchain_extent.height * 8)
+                                as DeviceSize,
+                        )]),
+            );
+
+            self.device.cmd_bind_pipeline(
+                cmd,
+                PipelineBindPoint::COMPUTE,
+                self.assets_loader.pipeline_compute_render_particles,
+            );
+            self.device.cmd_bind_descriptor_sets(
+                cmd,
+                PipelineBindPoint::COMPUTE,
+                self.assets_loader.pipeline_layout_compute_render_particles,
+                0,
+                &[
+                    self.assets_loader.desc_compute_storage_bufs_particles[0],
+                    self.assets_loader.desc_compute_storage_bufs_particle_depth
+                        [self.frame_count as usize % 2],
+                    self.assets_loader.desc_compute_swapchain_images[image_index as usize],
+                ],
+                &[],
+            );
+            self.device.cmd_dispatch(
+                cmd,
+                self.swapchain_extent.width.div_ceil(8),
+                self.swapchain_extent.height.div_ceil(8),
+                1,
+            );
         }
 
         if self.compute_queue_family != self.present_queue_family {

@@ -20,15 +20,12 @@ ConstantBuffer<PushData> push_data;
 ConstantBuffer<UniformVP> vp;
 
 [[vk::binding(0, 1)]] //set 1 bind 0
-RWTexture2D depth;
-
-[[vk::binding(0, 2)]]
-RWTexture2D color;
-
-[[vk::binding(0, 3)]]
 StructuredBuffer<Particle> particles;
 
-[[vk::binding(0, 4)]]
+[[vk::binding(0, 2)]]
+Texture2D depth;
+
+[[vk::binding(0, 3)]]
 RWStructuredBuffer<uint64_t> particle_depth;
 
 static const float NEAR = 0.01;
@@ -60,7 +57,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
             float2 y_bounds = (by + float2(disc_y, -disc_y)) / a;
 
             uint width, height;
-            color.GetDimensions(width, height);
+            depth.GetDimensions(width, height);
             uint x_min = min(uint((x_bounds.x * 0.5 + 0.5) * width), width - 1);
             uint x_max = min(uint((x_bounds.y * 0.5 + 0.5) * width), width - 1);
             uint y_min = min(uint((y_bounds.x * 0.5 + 0.5) * height), height - 1);
@@ -85,9 +82,8 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
                             float3 hit = near_pos + t * dir;
                             float ndc_z = dot(m[2], float4(hit, 1.0)) / dot(m[3], float4(hit, 1.0));
                             if (ndc_z <= depth[uint2(i, j)].x) {
-                                uint64_t p = (uint64_t(asuint(ndc_z)) << 32) | uint64_t(thread_id.x);
-                                InterlockedMin(particle_depth[j * width + i], p);
-                                color[uint2(i, j)] = particle.color;
+                                uint64_t data = (uint64_t(asuint(ndc_z)) << 32) | uint64_t(thread_id.x);
+                                InterlockedMin(particle_depth[j * width + i], data);
                             }
                         }
                     }

@@ -24,8 +24,8 @@ impl ViewedImage {
         height: u32,
         mip_levels: u32,
         size: u32,
+        usage: ImageUsageFlags,
         format: Format,
-        long_live_staging: bool,
     ) -> Self {
         let image = GpuImage::new(
             device,
@@ -35,8 +35,7 @@ impl ViewedImage {
             mip_levels,
             size,
             format,
-            ImageUsageFlags::TRANSFER_DST | ImageUsageFlags::SAMPLED,
-            long_live_staging,
+            usage,
         );
         let image_view = unsafe {
             device
@@ -68,8 +67,7 @@ impl ViewedImage {
         allocator: &mut Allocator,
         on_finish: &mut CallbackCollector,
         mut data: &[u8],
-        long_live_staging: bool,
-        dedicated_alloc: bool,
+        usage: ImageUsageFlags,
     ) -> Self {
         let format = match data.read_u32::<LittleEndian>().unwrap() {
             0 => Format::BC7_SRGB_BLOCK,
@@ -91,8 +89,8 @@ impl ViewedImage {
             height,
             mipmaps,
             data.len() as u32,
+            usage,
             format,
-            long_live_staging,
         );
         let mut mipmap_offsets = Vec::with_capacity(mipmaps as usize);
         let mut offset = 0;
@@ -117,6 +115,7 @@ impl ViewedImage {
         allocator: &mut Allocator,
         on_finish: &mut CallbackCollector,
         data: &[u8],
+        usage: ImageUsageFlags,
         format: Format,
     ) -> Self {
         let mut image = Self::new(
@@ -126,8 +125,8 @@ impl ViewedImage {
             1,
             1,
             data.len() as u32,
+            usage,
             format,
-            false,
         );
         image.send_data_to_gpu(
             device,

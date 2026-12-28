@@ -179,6 +179,7 @@ pub fn create_device(
     surface: SurfaceKHR,
     needs_transfer_queue: bool,
     needs_compute_queue: bool,
+    use_graphics_queue_compute: bool,
 ) -> (
     Device,
     (Queue, u32),
@@ -239,7 +240,11 @@ pub fn create_device(
         if prop.1.queue_flags.contains(QueueFlags::COMPUTE) {
             let mut compute_score = 2;
             if prop.1.queue_flags.contains(QueueFlags::GRAPHICS) {
-                compute_score -= 1;
+                if use_graphics_queue_compute {
+                    compute_score += 1;
+                } else {
+                    compute_score -= 1;
+                }
             }
             if compute_score > compute_max_score {
                 compute_max_score = compute_score;
@@ -588,7 +593,6 @@ pub fn create_depth_image(
         width * height * 4,
         Format::D32_SFLOAT,
         ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | ImageUsageFlags::STORAGE,
-        false,
     );
     let image_view = unsafe {
         device

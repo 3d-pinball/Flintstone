@@ -1,3 +1,5 @@
+use crate::vulkan_helper::CallbackCollector;
+use crate::wrappers::allocated_buffer::AllocatedBuffer;
 use ash::vk::{
     AccessFlags2, BindImageMemoryInfo, BufferImageCopy2, BufferUsageFlags, CommandBuffer,
     CopyBufferToImageInfo2, DependencyFlags, DependencyInfo, DeviceSize, Extent3D, Format, Image,
@@ -9,14 +11,11 @@ use ash::vk::{
 use ash::{Device, vk};
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
-use crate::vulkan_helper::CallbackCollector;
-use crate::wrappers::allocated_buffer::AllocatedBuffer;
 
 #[derive(Debug)]
 pub struct GpuImage {
     image: Image,
     allocation: Option<Allocation>,
-    staging: Option<AllocatedBuffer>,
     width: u32,
     height: u32,
     size: u32,
@@ -32,7 +31,6 @@ impl GpuImage {
         size: u32,
         format: Format,
         usage: ImageUsageFlags,
-        long_live_staging: bool,
     ) -> Self {
         let image = unsafe {
             device.create_image(
@@ -65,8 +63,7 @@ impl GpuImage {
                 requirements: requirement.memory_requirements,
                 location: MemoryLocation::GpuOnly,
                 linear: false,
-                allocation_scheme:
-                    AllocationScheme::GpuAllocatorManaged
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
             })
             .unwrap();
         unsafe {
@@ -77,22 +74,9 @@ impl GpuImage {
                     .memory_offset(allocation.offset())])
                 .unwrap();
         }
-        let staging = if long_live_staging {
-            Some(AllocatedBuffer::new(
-                device,
-                allocator,
-                size as DeviceSize,
-                BufferUsageFlags::TRANSFER_SRC,
-                MemoryLocation::CpuToGpu,
-                false,
-            ))
-        } else {
-            None
-        };
         Self {
             image,
             allocation: Some(allocation),
-            staging,
             width,
             height,
             size,
@@ -108,7 +92,6 @@ impl GpuImage {
         data: &[u8],
         mipmap_offsets: &[u32],
     ) {
-        let mut temp = None;
         unsafe {
             device.cmd_pipeline_barrier2(
                 cmd,
@@ -134,25 +117,20 @@ impl GpuImage {
                         )]),
             );
         }
-        let staging = if self.staging.is_some() {
-            self.staging.as_mut().unwrap()
-        } else {
-            temp = Some(AllocatedBuffer::new(
-                device,
-                allocator,
-                self.size as DeviceSize,
-                BufferUsageFlags::TRANSFER_SRC,
-                MemoryLocation::CpuToGpu,
-                false,
-            ));
-            temp.as_mut().unwrap()
-        };
-        staging.send_data(data, 0);
+        let mut temp = AllocatedBuffer::new(
+            device,
+            allocator,
+            self.size as DeviceSize,
+            BufferUsageFlags::TRANSFER_SRC,
+            MemoryLocation::CpuToGpu,
+            false,
+        );
+        temp.send_data(data, 0);
         unsafe {
             device.cmd_copy_buffer_to_image2(
                 cmd,
                 &CopyBufferToImageInfo2::default()
-                    .src_buffer(staging.buffer())
+                    .src_buffer(temp.buffer())
                     .dst_image(self.image)
                     .dst_image_layout(ImageLayout::TRANSFER_DST_OPTIMAL)
                     .regions(
@@ -190,7 +168,7 @@ impl GpuImage {
                         .src_stage_mask(PipelineStageFlags2::TRANSFER)
                         .src_access_mask(AccessFlags2::TRANSFER_WRITE)
                         .dst_stage_mask(PipelineStageFlags2::FRAGMENT_SHADER)
-                        .dst_access_mask(AccessFlags2::SHADER_READ)
+                        .dst_access_mask(AccessFlags2::SHADER_SAMPLED_READ)
                         .old_layout(ImageLayout::TRANSFER_DST_OPTIMAL)
                         .new_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)
                         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
@@ -206,19 +184,14 @@ impl GpuImage {
                         )]),
             );
         }
-        if let Some(mut temp) = temp {
-            on_finish.push(Box::new(
-                move |device: &Device, allocator: &mut Allocator| {
-                    temp.destroy(device, allocator);
-                },
-            ));
-        }
+        on_finish.push(Box::new(
+            move |device: &Device, allocator: &mut Allocator| {
+                temp.destroy(device, allocator);
+            },
+        ));
     }
 
     pub fn destroy(&mut self, device: &Device, allocator: &mut Allocator) {
-        if let Some(staging) = self.staging.as_mut() {
-            staging.destroy(device, allocator);
-        }
         unsafe {
             device.destroy_image(self.image, None);
         }

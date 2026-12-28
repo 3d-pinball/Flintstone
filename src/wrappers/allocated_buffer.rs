@@ -1,7 +1,8 @@
+use crate::vulkan_helper::CallbackCollector;
 use ash::Device;
 use ash::vk::{
-    BindBufferMemoryInfo, Buffer, BufferCreateInfo, BufferMemoryRequirementsInfo2,
-    BufferUsageFlags, DeviceSize, MemoryRequirements2, SharingMode,
+    BindBufferMemoryInfo, Buffer, BufferCopy2, BufferCreateInfo, BufferMemoryRequirementsInfo2,
+    BufferUsageFlags, CommandBuffer, CopyBufferInfo2, DeviceSize, MemoryRequirements2, SharingMode,
 };
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
@@ -11,7 +12,6 @@ use std::ptr;
 pub struct AllocatedBuffer {
     buffer: Buffer,
     allocation: Option<Allocation>,
-    location: MemoryLocation,
 }
 
 impl AllocatedBuffer {
@@ -61,38 +61,62 @@ impl AllocatedBuffer {
         AllocatedBuffer {
             buffer,
             allocation: Some(allocation),
-            location,
         }
     }
 
     pub fn send_data(&mut self, data: &[u8], dst_offset: usize) {
+        //Should only be used on CpuToGpu buffer
         debug_assert!(dst_offset % 4 == 0);
-        match self.location {
-            MemoryLocation::CpuToGpu => {
-                let mut p_dst = self
-                    .allocation
-                    .as_ref()
-                    .unwrap()
-                    .mapped_ptr()
-                    .unwrap()
-                    .as_ptr() as *mut u8;
-                unsafe {
-                    if dst_offset > 0 {
-                        p_dst = p_dst.add(dst_offset);
-                    }
-                    ptr::copy_nonoverlapping(data.as_ptr(), p_dst, data.len());
-                }
+        let mut p_dst = self
+            .allocation
+            .as_ref()
+            .unwrap()
+            .mapped_ptr()
+            .unwrap()
+            .as_ptr() as *mut u8;
+        unsafe {
+            if dst_offset > 0 {
+                p_dst = p_dst.add(dst_offset);
             }
-            MemoryLocation::GpuOnly => {
-                panic!("Can't write to GpuOnly memory")
-            }
-            MemoryLocation::GpuToCpu => {
-                panic!("Can't write to GpuToCpu memory")
-            }
-            MemoryLocation::Unknown => {
-                panic!("Can't write to Unknown memory")
-            }
+            ptr::copy_nonoverlapping(data.as_ptr(), p_dst, data.len());
         }
+    }
+
+    pub fn send_data_to_gpu(
+        &mut self,
+        device: &Device,
+        cmd: CommandBuffer,
+        allocator: &mut Allocator,
+        on_finish: &mut CallbackCollector,
+        data: &[u8],
+        dst_offset: usize,
+    ) {
+        let mut temp = AllocatedBuffer::new(
+            device,
+            allocator,
+            data.len() as DeviceSize,
+            BufferUsageFlags::TRANSFER_SRC,
+            MemoryLocation::CpuToGpu,
+            true,
+        );
+        temp.send_data(data, dst_offset);
+        unsafe {
+            device.cmd_copy_buffer2(
+                cmd,
+                &CopyBufferInfo2::default()
+                    .src_buffer(temp.buffer())
+                    .dst_buffer(self.buffer)
+                    .regions(&[BufferCopy2::default()
+                        .src_offset(dst_offset as DeviceSize)
+                        .dst_offset(dst_offset as DeviceSize)
+                        .size(data.len() as DeviceSize)]),
+            )
+        };
+        on_finish.push(Box::new(
+            move |device: &Device, allocator: &mut Allocator| {
+                temp.destroy(device, allocator);
+            },
+        ));
     }
 
     pub fn destroy(&mut self, device: &Device, allocator: &mut Allocator) {
