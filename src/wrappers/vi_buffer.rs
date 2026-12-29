@@ -29,7 +29,9 @@ impl VIBuffer {
             device,
             allocator,
             data.len() as DeviceSize,
-            BufferUsageFlags::VERTEX_BUFFER | BufferUsageFlags::INDEX_BUFFER,
+            BufferUsageFlags::VERTEX_BUFFER
+                | BufferUsageFlags::INDEX_BUFFER
+                | BufferUsageFlags::TRANSFER_DST,
             MemoryLocation::GpuOnly,
             long_live_staging,
         );

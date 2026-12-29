@@ -10,7 +10,7 @@ impl ConfigLoader {
         Self {
             enable_sampler_anisotropy: true,
             use_graphics_queue_compute: false,
-            max_particle_count: 262144,
+            max_particle_count: 2621440,
         }
     }
 }

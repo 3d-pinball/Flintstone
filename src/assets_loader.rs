@@ -46,17 +46,20 @@ pub struct AssetsLoader {
     pub desc_layout_compute_depth: DescriptorSetLayout,
     pub desc_layout_compute_color: DescriptorSetLayout,
     pub desc_layout_compute_particles: DescriptorSetLayout,
+    pub desc_layout_compute_particle_count: DescriptorSetLayout,
     pub desc_layout_compute_particle_depth: DescriptorSetLayout,
     pub pipeline_layout_pbr: PipelineLayout,
+    pub pipeline_layout_compute_physics: PipelineLayout,
     pub pipeline_layout_compute_render_particles_to_depth: PipelineLayout,
     pub pipeline_layout_compute_render_particles: PipelineLayout,
     pub pipeline_pbr: Pipeline,
+    pub pipeline_compute_physics: Pipeline,
     pub pipeline_compute_render_particles_to_depth: Pipeline,
     pub pipeline_compute_render_particles: Pipeline,
     pub sampler: Sampler,
     pub desc_pool: DescriptorPool,
     pub uniform_bufs_vp: [AllocatedBuffer; 2],
-    // pub storage_uniform_bufs_particle_count: u32, TODO
+    pub uniform_storage_bufs_particle_count: [AllocatedBuffer; 2],
     pub swapchain_image_views_storage: Vec<ImageView>,
     pub storage_bufs_particles: [AllocatedBuffer; 2],
     pub storage_bufs_particle_depth: [AllocatedBuffer; 2],
@@ -70,6 +73,7 @@ pub struct AssetsLoader {
     pub desc_material_ground: DescriptorSet,
     pub desc_uniform_bufs_vp: [DescriptorSet; 2],
     pub desc_compute_uniform_bufs_vp: [DescriptorSet; 2],
+    pub desc_compute_uniform_bufs_particle_count: [DescriptorSet; 2],
     pub desc_compute_swapchain_images: Vec<DescriptorSet>,
     pub desc_compute_depth_images: [DescriptorSet; 2],
     pub desc_compute_storage_bufs_particles: [DescriptorSet; 2],
@@ -214,6 +218,20 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
+        let desc_layout_compute_particle_count = unsafe {
+            device
+                .create_descriptor_set_layout(
+                    &DescriptorSetLayoutCreateInfo::default()
+                        .flags(DescriptorSetLayoutCreateFlags::empty())
+                        .bindings(&[DescriptorSetLayoutBinding::default()
+                            .binding(0)
+                            .descriptor_type(DescriptorType::UNIFORM_BUFFER)
+                            .descriptor_count(1)
+                            .stage_flags(ShaderStageFlags::COMPUTE)]),
+                    None,
+                )
+                .unwrap()
+        };
         let desc_layout_compute_particle_depth = unsafe {
             device
                 .create_descriptor_set_layout(
@@ -229,6 +247,7 @@ impl AssetsLoader {
                 .unwrap()
         };
         let module_pbr = create_shader_module!(&device, "pbr");
+        let module_compute_physics = create_shader_module!(&device, "compute_physics");
         let module_compute_render_particles_to_depth =
             create_shader_module!(&device, "compute_render_particles_to_depth");
         let module_compute_render_particles =
@@ -246,6 +265,20 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
+        let pipeline_layout_compute_physics = unsafe {
+            device
+                .create_pipeline_layout(
+                    &PipelineLayoutCreateInfo::default()
+                        .set_layouts(&[
+                            desc_layout_compute_particles,
+                            desc_layout_compute_particle_count,
+                            desc_layout_compute_particles,
+                        ])
+                        .push_constant_ranges(&[]),
+                    None,
+                )
+                .unwrap()
+        };
         let pipeline_layout_compute_render_particles_to_depth = unsafe {
             device
                 .create_pipeline_layout(
@@ -253,13 +286,11 @@ impl AssetsLoader {
                         .set_layouts(&[
                             desc_layout_compute_vp,
                             desc_layout_compute_particles,
+                            desc_layout_compute_particle_count,
                             desc_layout_compute_depth,
                             desc_layout_compute_particle_depth,
                         ])
-                        .push_constant_ranges(&[PushConstantRange::default()
-                            .stage_flags(ShaderStageFlags::COMPUTE)
-                            .offset(0)
-                            .size(size_of::<u32>() as u32)]),
+                        .push_constant_ranges(&[]),
                     None,
                 )
                 .unwrap()
@@ -408,6 +439,16 @@ impl AssetsLoader {
                                 PipelineShaderStageCreateInfo::default()
                                     .flags(PipelineShaderStageCreateFlags::empty())
                                     .stage(ShaderStageFlags::COMPUTE)
+                                    .module(module_compute_physics)
+                                    .name(c"main"),
+                            )
+                            .layout(pipeline_layout_compute_physics),
+                        ComputePipelineCreateInfo::default()
+                            .flags(PipelineCreateFlags::empty())
+                            .stage(
+                                PipelineShaderStageCreateInfo::default()
+                                    .flags(PipelineShaderStageCreateFlags::empty())
+                                    .stage(ShaderStageFlags::COMPUTE)
                                     .module(module_compute_render_particles_to_depth)
                                     .name(c"main"),
                             )
@@ -427,10 +468,12 @@ impl AssetsLoader {
                 )
                 .unwrap()
         };
-        let pipeline_compute_render_particles_to_depth = compute_pipelines[0];
-        let pipeline_compute_render_particles = compute_pipelines[1];
+        let pipeline_compute_physics = compute_pipelines[0];
+        let pipeline_compute_render_particles_to_depth = compute_pipelines[1];
+        let pipeline_compute_render_particles = compute_pipelines[2];
         unsafe {
             device.destroy_shader_module(module_pbr, None);
+            device.destroy_shader_module(module_compute_physics, None);
             device.destroy_shader_module(module_compute_render_particles_to_depth, None);
             device.destroy_shader_module(module_compute_render_particles, None);
         };
@@ -563,6 +606,26 @@ impl AssetsLoader {
             allocator,
             on_finish,
             bytemuck::cast_slice(&particles),
+            0,
+        );
+        let mut uniform_storage_bufs_particle_count = array::from_fn(|_| {
+            AllocatedBuffer::new(
+                device,
+                allocator,
+                size_of::<u32>() as DeviceSize,
+                BufferUsageFlags::STORAGE_BUFFER
+                    | BufferUsageFlags::UNIFORM_BUFFER
+                    | BufferUsageFlags::TRANSFER_DST,
+                MemoryLocation::GpuOnly,
+                false,
+            )
+        });
+        uniform_storage_bufs_particle_count[0].send_data_to_gpu(
+            device,
+            cmd,
+            allocator,
+            on_finish,
+            bytemuck::cast_slice(&[config.max_particle_count]),
             0,
         );
         let storage_bufs_particle_depth = array::from_fn(|_| {
@@ -779,6 +842,16 @@ impl AssetsLoader {
                 .unwrap()
         };
         let desc_compute_uniform_bufs_vp = [v[0], v[1]];
+        let v = unsafe {
+            device
+                .allocate_descriptor_sets(
+                    &DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(desc_pool)
+                        .set_layouts(&[desc_layout_compute_particle_count; 2]),
+                )
+                .unwrap()
+        };
+        let desc_compute_uniform_bufs_particle_count = [v[0], v[1]];
         let desc_compute_swapchain_images = unsafe {
             device
                 .allocate_descriptor_sets(
@@ -931,6 +1004,15 @@ impl AssetsLoader {
                                 .offset(0)
                                 .range(size_of::<UniformVP>() as DeviceSize)]),
                         WriteDescriptorSet::default()
+                            .dst_set(desc_compute_uniform_bufs_particle_count[i])
+                            .dst_binding(0)
+                            .dst_array_element(0)
+                            .descriptor_type(DescriptorType::UNIFORM_BUFFER)
+                            .buffer_info(&[DescriptorBufferInfo::default()
+                                .buffer(uniform_storage_bufs_particle_count[i].buffer())
+                                .offset(0)
+                                .range(size_of::<u32>() as DeviceSize)]),
+                        WriteDescriptorSet::default()
                             .dst_set(desc_compute_depth_images[i])
                             .dst_binding(0)
                             .dst_array_element(0)
@@ -989,16 +1071,20 @@ impl AssetsLoader {
             desc_layout_compute_depth,
             desc_layout_compute_color,
             desc_layout_compute_particles,
+            desc_layout_compute_particle_count,
             desc_layout_compute_particle_depth,
             pipeline_layout_pbr,
+            pipeline_layout_compute_physics,
             pipeline_layout_compute_render_particles_to_depth,
             pipeline_layout_compute_render_particles,
             pipeline_pbr,
+            pipeline_compute_physics,
             pipeline_compute_render_particles_to_depth,
             pipeline_compute_render_particles,
             sampler,
             desc_pool,
             uniform_bufs_vp,
+            uniform_storage_bufs_particle_count,
             swapchain_image_views_storage,
             storage_bufs_particles,
             storage_bufs_particle_depth,
@@ -1012,6 +1098,7 @@ impl AssetsLoader {
             desc_material_ground,
             desc_uniform_bufs_vp,
             desc_compute_uniform_bufs_vp,
+            desc_compute_uniform_bufs_particle_count,
             desc_compute_swapchain_images,
             desc_compute_depth_images,
             desc_compute_storage_bufs_particles,
@@ -1030,6 +1117,9 @@ impl AssetsLoader {
         for e in &mut self.uniform_bufs_vp {
             e.destroy(device, allocator);
         }
+        for e in &mut self.uniform_storage_bufs_particle_count {
+            e.destroy(device, allocator);
+        }
         unsafe {
             for e in &self.swapchain_image_views_storage {
                 device.destroy_image_view(*e, None);
@@ -1046,9 +1136,11 @@ impl AssetsLoader {
             device.destroy_descriptor_pool(self.desc_pool, None);
             device.destroy_sampler(self.sampler, None);
             device.destroy_pipeline(self.pipeline_pbr, None);
+            device.destroy_pipeline(self.pipeline_compute_physics, None);
             device.destroy_pipeline(self.pipeline_compute_render_particles_to_depth, None);
             device.destroy_pipeline(self.pipeline_compute_render_particles, None);
             device.destroy_pipeline_layout(self.pipeline_layout_pbr, None);
+            device.destroy_pipeline_layout(self.pipeline_layout_compute_physics, None);
             device.destroy_pipeline_layout(
                 self.pipeline_layout_compute_render_particles_to_depth,
                 None,
@@ -1060,6 +1152,7 @@ impl AssetsLoader {
             device.destroy_descriptor_set_layout(self.desc_layout_compute_depth, None);
             device.destroy_descriptor_set_layout(self.desc_layout_compute_color, None);
             device.destroy_descriptor_set_layout(self.desc_layout_compute_particles, None);
+            device.destroy_descriptor_set_layout(self.desc_layout_compute_particle_count, None);
             device.destroy_descriptor_set_layout(self.desc_layout_compute_particle_depth, None);
         }
     }

@@ -9,13 +9,12 @@ use ash::vk::{
     ClearDepthStencilValue, ClearValue, CommandBuffer, CommandBufferAllocateInfo,
     CommandBufferBeginInfo, CommandBufferLevel, CommandBufferSubmitInfo, CommandBufferUsageFlags,
     CommandPool, CommandPoolCreateFlags, CommandPoolCreateInfo, ComponentMapping, DependencyFlags,
-    DependencyInfo, DeviceSize, Extent2D, Fence, FenceCreateFlags, FenceCreateInfo, Format, Image,
-    ImageAspectFlags, ImageLayout, ImageMemoryBarrier2, ImageSubresourceRange, ImageUsageFlags,
-    ImageView, ImageViewCreateFlags, ImageViewCreateInfo, ImageViewType, ImageViewUsageCreateInfo,
-    Offset2D, PhysicalDevice, PhysicalDeviceProperties, PipelineBindPoint, PipelineStageFlags2,
-    PresentInfoKHR, Queue, Rect2D, RenderingAttachmentInfo, RenderingInfo, Semaphore,
-    SemaphoreCreateFlags, SemaphoreCreateInfo, SemaphoreSubmitInfo, ShaderStageFlags, SubmitFlags,
-    SubmitInfo2, SurfaceFormatKHR, SurfaceKHR, SwapchainKHR, Viewport,
+    DependencyInfo, DeviceSize, Extent2D, Fence, Format, Image, ImageAspectFlags, ImageLayout,
+    ImageMemoryBarrier2, ImageSubresourceRange, ImageUsageFlags, ImageView, ImageViewCreateFlags,
+    ImageViewCreateInfo, ImageViewType, Offset2D, PhysicalDevice,
+    PipelineBindPoint, PipelineStageFlags2, PresentInfoKHR, Queue, Rect2D, RenderingAttachmentInfo,
+    RenderingInfo, Semaphore, SemaphoreCreateFlags, SemaphoreCreateInfo, SemaphoreSubmitInfo,
+    ShaderStageFlags, SubmitFlags, SubmitInfo2, SurfaceKHR, SwapchainKHR, Viewport,
 };
 use ash::{Device, khr, vk};
 use glam::camera::rh;
@@ -26,7 +25,6 @@ use glfw::{
 };
 use gpu_allocator::vulkan::Allocator;
 use std::array;
-use std::mem::offset_of;
 
 pub const MIN_WIDTH: u32 = 640;
 pub const MIN_HEIGHT: u32 = 480;
@@ -39,13 +37,10 @@ pub struct GpuHandler {
     surface: SurfaceKHR,
     surface_loader: khr::surface::Instance,
     phy_dev: PhysicalDevice,
-    phy_dev_props: PhysicalDeviceProperties,
     device: Device,
     graphics_queue: Queue,
-    present_queue: Queue,
     compute_queue: Queue,
     graphics_queue_family: u32,
-    present_queue_family: u32,
     compute_queue_family: u32,
     swapchain: SwapchainKHR,
     swapchain_device: khr::swapchain::Device,
@@ -53,12 +48,11 @@ pub struct GpuHandler {
     swapchain_images: Vec<Image>,
     swapchain_image_views: Vec<ImageView>,
     cmd_pool_graphics: CommandPool,
-    cmd_pool_compute: Option<CommandPool>,
-    cmd_pool_present: Option<CommandPool>,
+    cmd_pool_compute: CommandPool,
     cmd_bufs_physics: [CommandBuffer; 2],
     cmd_bufs_render_terrain: [CommandBuffer; 2],
     cmd_bufs_render_particles: [CommandBuffer; 2],
-    cmd_bufs_transfer_layout_to_present: Option<[CommandBuffer; 2]>,
+    cmd_bufs_acquire_swpachain_image_to_present: [CommandBuffer; 2],
     sems_ready_for_render: [Semaphore; 2],
     sems_physics_complete: [Semaphore; 2],
     sems_render_terrain_complete: [Semaphore; 2],
@@ -103,21 +97,8 @@ impl GpuHandler {
         let (vulkan, surface, surface_loader) =
             vulkan_helper::create_vulkan(&window, c"Flintstone", crate::APP_VERSION);
         let (phy_dev, phy_dev_props) = vulkan_helper::choose_physical_device(&vulkan);
-        let (
-            device,
-            (graphics_queue, graphics_queue_family),
-            (present_queue, present_queue_family),
-            _,
-            compute,
-        ) = vulkan_helper::create_device(
-            &vulkan,
-            phy_dev,
-            &surface_loader,
-            surface,
-            false,
-            true,
-            config.use_graphics_queue_compute,
-        );
+        let (device, (graphics_queue, graphics_queue_family), _, compute) =
+            vulkan_helper::create_device(&vulkan, phy_dev, &surface_loader, surface, false, true);
         let (compute_queue, compute_queue_family) = compute.unwrap();
         let (
             swapchain,
@@ -146,98 +127,46 @@ impl GpuHandler {
                 )
                 .unwrap()
         };
-        let cmd_pool_compute = if compute_queue_family != graphics_queue_family {
-            Some(unsafe {
-                device
-                    .create_command_pool(
-                        &CommandPoolCreateInfo::default()
-                            .flags(
-                                CommandPoolCreateFlags::TRANSIENT
-                                    | CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
-                            )
-                            .queue_family_index(compute_queue_family),
-                        None,
-                    )
-                    .unwrap()
-            })
-        } else {
-            None
+        let cmd_pool_compute = unsafe {
+            device
+                .create_command_pool(
+                    &CommandPoolCreateInfo::default()
+                        .flags(
+                            CommandPoolCreateFlags::TRANSIENT
+                                | CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
+                        )
+                        .queue_family_index(compute_queue_family),
+                    None,
+                )
+                .unwrap()
         };
-        let cmd_pool_present = if present_queue_family != graphics_queue_family {
-            Some(unsafe {
-                device
-                    .create_command_pool(
-                        &CommandPoolCreateInfo::default()
-                            .flags(
-                                CommandPoolCreateFlags::TRANSIENT
-                                    | CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
-                            )
-                            .queue_family_index(present_queue_family),
-                        None,
-                    )
-                    .unwrap()
-            })
-        } else {
-            None
-        };
-        let mut cmd_bufs_graphics = unsafe {
+
+        let cmd_bufs_graphics = unsafe {
             device
                 .allocate_command_buffers(
                     &CommandBufferAllocateInfo::default()
                         .command_pool(cmd_pool_graphics)
                         .level(CommandBufferLevel::PRIMARY)
-                        .command_buffer_count({
-                            let mut count = 4;
-                            if compute_queue_family == graphics_queue_family {
-                                count += 2;
-                            }
-                            if present_queue_family != compute_queue_family
-                                && present_queue_family == graphics_queue_family
-                            {
-                                count += 2;
-                            }
-                            count
-                        }),
+                        .command_buffer_count(4),
                 )
                 .unwrap()
         };
-        let mut it = cmd_bufs_graphics.into_iter();
-        let cmd_bufs_physics = array::from_fn(|_| it.next().unwrap());
-        let cmd_bufs_render_terrain = array::from_fn(|_| it.next().unwrap());
-        let cmd_bufs_render_particles = if compute_queue_family != graphics_queue_family {
-            let cmd_bufs_compute = unsafe {
-                device
-                    .allocate_command_buffers(
-                        &CommandBufferAllocateInfo::default()
-                            .command_pool(cmd_pool_compute.unwrap())
-                            .level(CommandBufferLevel::PRIMARY)
-                            .command_buffer_count(2),
-                    )
-                    .unwrap()
-            };
-            [cmd_bufs_compute[0], cmd_bufs_compute[1]]
-        } else {
-            array::from_fn(|_| it.next().unwrap())
+        let cmd_bufs_render_terrain = [cmd_bufs_graphics[0], cmd_bufs_graphics[1]];
+        let cmd_bufs_acquire_swpachain_image_to_present =
+            [cmd_bufs_graphics[2], cmd_bufs_graphics[3]];
+
+        let cmd_bufs_compute = unsafe {
+            device
+                .allocate_command_buffers(
+                    &CommandBufferAllocateInfo::default()
+                        .command_pool(cmd_pool_compute)
+                        .level(CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(4),
+                )
+                .unwrap()
         };
-        let cmd_bufs_transfer_layout_to_present = if present_queue_family != compute_queue_family {
-            if present_queue_family != graphics_queue_family {
-                let cmd_bufs_present = unsafe {
-                    device
-                        .allocate_command_buffers(
-                            &CommandBufferAllocateInfo::default()
-                                .command_pool(cmd_pool_present.unwrap())
-                                .level(CommandBufferLevel::PRIMARY)
-                                .command_buffer_count(2),
-                        )
-                        .unwrap()
-                };
-                Some([cmd_bufs_present[0], cmd_bufs_present[1]])
-            } else {
-                Some(array::from_fn(|_| it.next().unwrap()))
-            }
-        } else {
-            None
-        };
+        let cmd_bufs_physics = [cmd_bufs_compute[0], cmd_bufs_compute[1]];
+        let cmd_bufs_render_particles = [cmd_bufs_compute[2], cmd_bufs_compute[3]];
 
         let sems_ready_for_render = [
             vulkan_helper::create_semaphore(&device),
@@ -329,6 +258,7 @@ impl GpuHandler {
             device.destroy_command_pool(cmd_pool_bootstrap, None);
         }
         on_finish.run_callbacks(&device, &mut allocator);
+        println!("Bootstrap finished");
         let (mouse_x, mouse_y) = window.get_cursor_pos();
         Self {
             glfw,
@@ -338,13 +268,10 @@ impl GpuHandler {
             surface,
             surface_loader,
             phy_dev,
-            phy_dev_props,
             device,
             graphics_queue,
-            present_queue,
             compute_queue,
             graphics_queue_family,
-            present_queue_family,
             compute_queue_family,
             swapchain,
             swapchain_device,
@@ -353,11 +280,10 @@ impl GpuHandler {
             swapchain_image_views,
             cmd_pool_graphics,
             cmd_pool_compute,
-            cmd_pool_present,
             cmd_bufs_physics,
             cmd_bufs_render_terrain,
             cmd_bufs_render_particles,
-            cmd_bufs_transfer_layout_to_present,
+            cmd_bufs_acquire_swpachain_image_to_present,
             sems_ready_for_render,
             sems_physics_complete,
             sems_render_terrain_complete,
@@ -411,6 +337,38 @@ impl GpuHandler {
             self.should_recreate_swapchain = true;
         }
 
+        let cmd_physics = self.cmd_bufs_physics[self.frame_count as usize % 2];
+        unsafe {
+            self.device
+                .begin_command_buffer(
+                    cmd_physics,
+                    &CommandBufferBeginInfo::default()
+                        .flags(CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+                .unwrap();
+        }
+        self.physics(cmd_physics, image_index);
+        unsafe {
+            self.device.end_command_buffer(cmd_physics).unwrap();
+            self.device
+                .queue_submit2(
+                    self.compute_queue,
+                    &[SubmitInfo2::default()
+                        .flags(SubmitFlags::empty())
+                        .wait_semaphore_infos(&[])
+                        .command_buffer_infos(&[CommandBufferSubmitInfo::default()
+                            .command_buffer(cmd_physics)
+                            .device_mask(0)])
+                        .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
+                            .semaphore(self.sems_physics_complete[self.frame_count as usize % 2])
+                            .value(0)
+                            // .stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                            .stage_mask(PipelineStageFlags2::ALL_COMMANDS)])],
+                    Fence::null(),
+                )
+                .unwrap();
+        }
+
         let cmd_render_terrain = self.cmd_bufs_render_terrain[self.frame_count as usize % 2];
         unsafe {
             self.device
@@ -432,8 +390,7 @@ impl GpuHandler {
                         .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
                             .semaphore(self.sems_ready_for_render[self.frame_count as usize % 2])
                             .value(0)
-                            // .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                            .stage_mask(PipelineStageFlags2::ALL_COMMANDS)
+                            .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
                             .device_index(0)])
                         .command_buffer_infos(&[CommandBufferSubmitInfo::default()
                             .command_buffer(cmd_render_terrain)
@@ -470,81 +427,85 @@ impl GpuHandler {
                     self.compute_queue,
                     &[SubmitInfo2::default()
                         .flags(SubmitFlags::empty())
-                        .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                            .semaphore(
-                                self.sems_render_terrain_complete[self.frame_count as usize % 2],
-                            )
-                            .value(0)
-                            // .stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                            .stage_mask(PipelineStageFlags2::ALL_COMMANDS)
-                            .device_index(0)])
+                        .wait_semaphore_infos(&[
+                            SemaphoreSubmitInfo::default()
+                                .semaphore(
+                                    self.sems_physics_complete[self.frame_count as usize % 2],
+                                )
+                                .value(0)
+                                .stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                                .device_index(0),
+                            SemaphoreSubmitInfo::default()
+                                .semaphore(
+                                    self.sems_render_terrain_complete
+                                        [self.frame_count as usize % 2],
+                                )
+                                .value(0)
+                                .stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                                .device_index(0),
+                        ])
                         .command_buffer_infos(&[CommandBufferSubmitInfo::default()
                             .command_buffer(cmd_render_particles)
                             .device_mask(0)])
                         .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                            .semaphore(if self.compute_queue_family != self.present_queue_family {
+                            .semaphore(
                                 self.sems_render_particles_complete.unwrap()
-                                    [self.frame_count as usize % 2]
-                            } else {
-                                self.sems_image_ready_for_present[image_index as usize]
-                            })
+                                    [self.frame_count as usize % 2],
+                            )
                             .value(0)
                             // .stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
                             .stage_mask(PipelineStageFlags2::ALL_COMMANDS)])],
-                    if self.compute_queue_family != self.present_queue_family {
-                        Fence::null()
-                    } else {
-                        self.fences_draw_complete[self.frame_count as usize % 2]
-                    },
+                    Fence::null(),
                 )
                 .unwrap();
         }
-        if self.compute_queue_family != self.present_queue_family {
-            let cmd_transfer_layout_to_present =
-                self.cmd_bufs_transfer_layout_to_present.unwrap()[self.frame_count as usize % 2];
-            unsafe {
-                self.device
-                    .begin_command_buffer(
-                        cmd_transfer_layout_to_present,
-                        &CommandBufferBeginInfo::default()
-                            .flags(CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                    )
-                    .unwrap();
-            }
-            self.transfer_layout_to_present(cmd_transfer_layout_to_present, image_index);
-            unsafe {
-                self.device
-                    .end_command_buffer(cmd_transfer_layout_to_present)
-                    .unwrap();
-                self.device
-                    .queue_submit2(
-                        self.present_queue,
-                        &[SubmitInfo2::default()
-                            .flags(SubmitFlags::empty())
-                            .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                                .semaphore(
-                                    self.sems_render_particles_complete.unwrap()
-                                        [self.frame_count as usize % 2],
-                                )
-                                .value(0)
-                                // .stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                                .stage_mask(PipelineStageFlags2::ALL_COMMANDS)
-                                .device_index(0)])
-                            .command_buffer_infos(&[CommandBufferSubmitInfo::default()
-                                .command_buffer(cmd_transfer_layout_to_present)
-                                .device_mask(0)])
-                            .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
-                                .semaphore(self.sems_image_ready_for_present[image_index as usize])
-                                .value(0)
-                                .stage_mask(PipelineStageFlags2::ALL_COMMANDS)])],
-                        self.fences_draw_complete[self.frame_count as usize % 2],
-                    )
-                    .unwrap();
-            }
+        let cmd_acquire_swpachain_image_to_present =
+            self.cmd_bufs_acquire_swpachain_image_to_present[self.frame_count as usize % 2];
+        unsafe {
+            self.device
+                .begin_command_buffer(
+                    cmd_acquire_swpachain_image_to_present,
+                    &CommandBufferBeginInfo::default()
+                        .flags(CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+                .unwrap();
         }
+        self.acquire_swpachain_image_to_present(
+            cmd_acquire_swpachain_image_to_present,
+            image_index,
+        );
+        unsafe {
+            self.device
+                .end_command_buffer(cmd_acquire_swpachain_image_to_present)
+                .unwrap();
+            self.device
+                .queue_submit2(
+                    self.graphics_queue,
+                    &[SubmitInfo2::default()
+                        .flags(SubmitFlags::empty())
+                        .wait_semaphore_infos(&[SemaphoreSubmitInfo::default()
+                            .semaphore(
+                                self.sems_render_particles_complete.unwrap()
+                                    [self.frame_count as usize % 2],
+                            )
+                            .value(0)
+                            .stage_mask(PipelineStageFlags2::ALL_COMMANDS)
+                            .device_index(0)])
+                        .command_buffer_infos(&[CommandBufferSubmitInfo::default()
+                            .command_buffer(cmd_acquire_swpachain_image_to_present)
+                            .device_mask(0)])
+                        .signal_semaphore_infos(&[SemaphoreSubmitInfo::default()
+                            .semaphore(self.sems_image_ready_for_present[image_index as usize])
+                            .value(0)
+                            .stage_mask(PipelineStageFlags2::ALL_COMMANDS)])],
+                    self.fences_draw_complete[self.frame_count as usize % 2],
+                )
+                .unwrap();
+        }
+
         let result = unsafe {
             self.swapchain_device.queue_present(
-                self.present_queue,
+                self.graphics_queue,
                 &PresentInfoKHR::default()
                     .wait_semaphores(&[self.sems_image_ready_for_present[image_index as usize]])
                     .swapchains(&[self.swapchain])
@@ -830,56 +791,56 @@ impl GpuHandler {
             );
 
             self.device.cmd_end_rendering(cmd);
-            if self.graphics_queue_family != self.compute_queue_family {
-                self.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &DependencyInfo::default()
-                        .dependency_flags(DependencyFlags::empty())
-                        .image_memory_barriers(&[
-                            ImageMemoryBarrier2::default()
-                                .src_stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                                .src_access_mask(AccessFlags2::COLOR_ATTACHMENT_WRITE)
-                                .dst_stage_mask(PipelineStageFlags2::NONE)
-                                .dst_access_mask(AccessFlags2::NONE)
-                                .old_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::GENERAL)
-                                .src_queue_family_index(self.graphics_queue_family)
-                                .dst_queue_family_index(self.compute_queue_family)
-                                .image(self.swapchain_images[image_index as usize])
-                                .subresource_range(
-                                    ImageSubresourceRange::default()
-                                        .aspect_mask(ImageAspectFlags::COLOR)
-                                        .base_mip_level(0)
-                                        .level_count(1)
-                                        .base_array_layer(0)
-                                        .layer_count(1),
-                                ),
-                            ImageMemoryBarrier2::default()
-                                .src_stage_mask(
-                                    PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                                        | PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                                )
-                                .src_access_mask(AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
-                                .dst_stage_mask(PipelineStageFlags2::NONE)
-                                .dst_access_mask(AccessFlags2::NONE)
-                                .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::GENERAL)
-                                .src_queue_family_index(self.graphics_queue_family)
-                                .dst_queue_family_index(self.compute_queue_family)
-                                .image(self.depth_images[self.frame_count as usize % 2].image())
-                                .subresource_range(
-                                    ImageSubresourceRange::default()
-                                        .aspect_mask(ImageAspectFlags::DEPTH)
-                                        .base_mip_level(0)
-                                        .level_count(1)
-                                        .base_array_layer(0)
-                                        .layer_count(1),
-                                ),
-                        ]),
-                );
-            }
+            self.device.cmd_pipeline_barrier2(
+                cmd,
+                &DependencyInfo::default()
+                    .dependency_flags(DependencyFlags::empty())
+                    .image_memory_barriers(&[
+                        ImageMemoryBarrier2::default()
+                            .src_stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                            .src_access_mask(AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                            .dst_stage_mask(PipelineStageFlags2::NONE)
+                            .dst_access_mask(AccessFlags2::NONE)
+                            .old_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                            .new_layout(ImageLayout::GENERAL)
+                            .src_queue_family_index(self.graphics_queue_family)
+                            .dst_queue_family_index(self.compute_queue_family)
+                            .image(self.swapchain_images[image_index as usize])
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::COLOR)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            ),
+                        ImageMemoryBarrier2::default()
+                            .src_stage_mask(
+                                PipelineStageFlags2::EARLY_FRAGMENT_TESTS
+                                    | PipelineStageFlags2::LATE_FRAGMENT_TESTS,
+                            )
+                            .src_access_mask(AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
+                            .dst_stage_mask(PipelineStageFlags2::NONE)
+                            .dst_access_mask(AccessFlags2::NONE)
+                            .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                            .new_layout(ImageLayout::GENERAL)
+                            .src_queue_family_index(self.graphics_queue_family)
+                            .dst_queue_family_index(self.compute_queue_family)
+                            .image(self.depth_images[self.frame_count as usize % 2].image())
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::DEPTH)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            ),
+                    ]),
+            );
         }
     }
+
+    pub fn physics(&mut self, cmd: CommandBuffer, image_index: u32) {}
 
     pub fn render_particles(&mut self, cmd: CommandBuffer, image_index: u32) {
         unsafe {
@@ -892,138 +853,69 @@ impl GpuHandler {
                 0xFFFFFFFF,
             );
         }
-        if self.graphics_queue_family != self.compute_queue_family {
-            unsafe {
-                self.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &DependencyInfo::default()
-                        .dependency_flags(DependencyFlags::empty())
-                        .image_memory_barriers(&[
-                            ImageMemoryBarrier2::default()
-                                .src_stage_mask(PipelineStageFlags2::NONE)
-                                .src_access_mask(AccessFlags2::NONE)
-                                .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
-                                .old_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::GENERAL)
-                                .src_queue_family_index(self.graphics_queue_family)
-                                .dst_queue_family_index(self.compute_queue_family)
-                                .image(self.swapchain_images[image_index as usize])
-                                .subresource_range(
-                                    ImageSubresourceRange::default()
-                                        .aspect_mask(ImageAspectFlags::COLOR)
-                                        .base_mip_level(0)
-                                        .level_count(1)
-                                        .base_array_layer(0)
-                                        .layer_count(1),
-                                ),
-                            ImageMemoryBarrier2::default()
-                                .src_stage_mask(PipelineStageFlags2::NONE)
-                                .src_access_mask(AccessFlags2::NONE)
-                                .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(AccessFlags2::SHADER_SAMPLED_READ)
-                                .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                                .src_queue_family_index(self.graphics_queue_family)
-                                .dst_queue_family_index(self.compute_queue_family)
-                                .image(self.depth_images[self.frame_count as usize % 2].image())
-                                .subresource_range(
-                                    ImageSubresourceRange::default()
-                                        .aspect_mask(ImageAspectFlags::DEPTH)
-                                        .base_mip_level(0)
-                                        .level_count(1)
-                                        .base_array_layer(0)
-                                        .layer_count(1),
-                                ),
-                        ])
-                        .buffer_memory_barriers(&[BufferMemoryBarrier2::default()
-                            .src_stage_mask(PipelineStageFlags2::CLEAR)
-                            .src_access_mask(AccessFlags2::TRANSFER_WRITE)
+        unsafe {
+            self.device.cmd_pipeline_barrier2(
+                cmd,
+                &DependencyInfo::default()
+                    .dependency_flags(DependencyFlags::empty())
+                    .image_memory_barriers(&[
+                        ImageMemoryBarrier2::default()
+                            .src_stage_mask(PipelineStageFlags2::NONE)
+                            .src_access_mask(AccessFlags2::NONE)
                             .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
                             .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
-                            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .buffer(
-                                self.assets_loader.storage_bufs_particle_depth
-                                    [self.frame_count as usize % 2]
-                                    .buffer(),
-                            )
-                            .offset(0)
-                            .size(
-                                (self.swapchain_extent.width * self.swapchain_extent.height * 8)
-                                    as DeviceSize,
-                            )]),
-                );
-            }
-        } else {
-            unsafe {
-                self.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &DependencyInfo::default()
-                        .dependency_flags(DependencyFlags::empty())
-                        .image_memory_barriers(&[
-                            ImageMemoryBarrier2::default()
-                                .src_stage_mask(PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                                .src_access_mask(AccessFlags2::COLOR_ATTACHMENT_WRITE)
-                                .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
-                                .old_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::GENERAL)
-                                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                .image(self.swapchain_images[image_index as usize])
-                                .subresource_range(
-                                    ImageSubresourceRange::default()
-                                        .aspect_mask(ImageAspectFlags::COLOR)
-                                        .base_mip_level(0)
-                                        .level_count(1)
-                                        .base_array_layer(0)
-                                        .layer_count(1),
-                                ),
-                            ImageMemoryBarrier2::default()
-                                .src_stage_mask(
-                                    PipelineStageFlags2::EARLY_FRAGMENT_TESTS
-                                        | PipelineStageFlags2::LATE_FRAGMENT_TESTS,
-                                )
-                                .src_access_mask(AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
-                                .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                                .dst_access_mask(AccessFlags2::SHADER_SAMPLED_READ)
-                                .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                                .new_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                                .image(self.depth_images[self.frame_count as usize % 2].image())
-                                .subresource_range(
-                                    ImageSubresourceRange::default()
-                                        .aspect_mask(ImageAspectFlags::DEPTH)
-                                        .base_mip_level(0)
-                                        .level_count(1)
-                                        .base_array_layer(0)
-                                        .layer_count(1),
-                                ),
-                        ])
-                        .buffer_memory_barriers(&[BufferMemoryBarrier2::default()
-                            .src_stage_mask(PipelineStageFlags2::CLEAR)
-                            .src_access_mask(AccessFlags2::TRANSFER_WRITE)
+                            .old_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                            .new_layout(ImageLayout::GENERAL)
+                            .src_queue_family_index(self.graphics_queue_family)
+                            .dst_queue_family_index(self.compute_queue_family)
+                            .image(self.swapchain_images[image_index as usize])
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::COLOR)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            ),
+                        ImageMemoryBarrier2::default()
+                            .src_stage_mask(PipelineStageFlags2::NONE)
+                            .src_access_mask(AccessFlags2::NONE)
                             .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                            .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
-                            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .buffer(
-                                self.assets_loader.storage_bufs_particle_depth
-                                    [self.frame_count as usize % 2]
-                                    .buffer(),
-                            )
-                            .offset(0)
-                            .size(
-                                (self.swapchain_extent.width * self.swapchain_extent.height * 8)
-                                    as DeviceSize,
-                            )]),
-                );
-            }
+                            .dst_access_mask(AccessFlags2::SHADER_SAMPLED_READ)
+                            .old_layout(ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                            .new_layout(ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                            .src_queue_family_index(self.graphics_queue_family)
+                            .dst_queue_family_index(self.compute_queue_family)
+                            .image(self.depth_images[self.frame_count as usize % 2].image())
+                            .subresource_range(
+                                ImageSubresourceRange::default()
+                                    .aspect_mask(ImageAspectFlags::DEPTH)
+                                    .base_mip_level(0)
+                                    .level_count(1)
+                                    .base_array_layer(0)
+                                    .layer_count(1),
+                            ),
+                    ])
+                    .buffer_memory_barriers(&[BufferMemoryBarrier2::default()
+                        .src_stage_mask(PipelineStageFlags2::CLEAR)
+                        .src_access_mask(AccessFlags2::TRANSFER_WRITE)
+                        .dst_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                        .dst_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .buffer(
+                            self.assets_loader.storage_bufs_particle_depth
+                                [self.frame_count as usize % 2]
+                                .buffer(),
+                        )
+                        .offset(0)
+                        .size(
+                            (self.swapchain_extent.width * self.swapchain_extent.height * 8)
+                                as DeviceSize,
+                        )]),
+            );
         }
 
-        // TODO
         unsafe {
             self.device.cmd_bind_pipeline(
                 cmd,
@@ -1040,21 +932,14 @@ impl GpuHandler {
                 &[
                     self.assets_loader.desc_compute_uniform_bufs_vp[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_storage_bufs_particles[0],
+                    self.assets_loader.desc_compute_uniform_bufs_particle_count[0],
                     self.assets_loader.desc_compute_depth_images[self.frame_count as usize % 2],
                     self.assets_loader.desc_compute_storage_bufs_particle_depth
                         [self.frame_count as usize % 2],
                 ],
                 &[],
             );
-            self.device.cmd_push_constants(
-                cmd,
-                self.assets_loader
-                    .pipeline_layout_compute_render_particles_to_depth,
-                ShaderStageFlags::COMPUTE,
-                0,
-                bytemuck::cast_slice(&[262144]),
-            );
-            self.device.cmd_dispatch(cmd, 262144u32.div_ceil(64), 1, 1);
+            self.device.cmd_dispatch(cmd, 2621440u32.div_ceil(64), 1, 1);
 
             self.device.cmd_pipeline_barrier2(
                 cmd,
@@ -1105,62 +990,34 @@ impl GpuHandler {
             );
         }
 
-        if self.compute_queue_family != self.present_queue_family {
-            unsafe {
-                self.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &DependencyInfo::default()
-                        .dependency_flags(DependencyFlags::empty())
-                        .image_memory_barriers(&[ImageMemoryBarrier2::default()
-                            .src_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                            .src_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
-                            .dst_stage_mask(PipelineStageFlags2::NONE)
-                            .dst_access_mask(AccessFlags2::NONE)
-                            .old_layout(ImageLayout::GENERAL)
-                            .new_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                            .src_queue_family_index(self.compute_queue_family)
-                            .dst_queue_family_index(self.present_queue_family)
-                            .image(self.swapchain_images[image_index as usize])
-                            .subresource_range(
-                                ImageSubresourceRange::default()
-                                    .aspect_mask(ImageAspectFlags::COLOR)
-                                    .base_mip_level(0)
-                                    .level_count(1)
-                                    .base_array_layer(0)
-                                    .layer_count(1),
-                            )]),
-                );
-            }
-        } else {
-            unsafe {
-                self.device.cmd_pipeline_barrier2(
-                    cmd,
-                    &DependencyInfo::default()
-                        .dependency_flags(DependencyFlags::empty())
-                        .image_memory_barriers(&[ImageMemoryBarrier2::default()
-                            .src_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
-                            .src_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
-                            .dst_stage_mask(PipelineStageFlags2::BOTTOM_OF_PIPE)
-                            .dst_access_mask(AccessFlags2::NONE)
-                            .old_layout(ImageLayout::GENERAL)
-                            .new_layout(ImageLayout::PRESENT_SRC_KHR)
-                            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                            .image(self.swapchain_images[image_index as usize])
-                            .subresource_range(
-                                ImageSubresourceRange::default()
-                                    .aspect_mask(ImageAspectFlags::COLOR)
-                                    .base_mip_level(0)
-                                    .level_count(1)
-                                    .base_array_layer(0)
-                                    .layer_count(1),
-                            )]),
-                );
-            }
+        unsafe {
+            self.device.cmd_pipeline_barrier2(
+                cmd,
+                &DependencyInfo::default()
+                    .dependency_flags(DependencyFlags::empty())
+                    .image_memory_barriers(&[ImageMemoryBarrier2::default()
+                        .src_stage_mask(PipelineStageFlags2::COMPUTE_SHADER)
+                        .src_access_mask(AccessFlags2::SHADER_STORAGE_WRITE)
+                        .dst_stage_mask(PipelineStageFlags2::NONE)
+                        .dst_access_mask(AccessFlags2::NONE)
+                        .old_layout(ImageLayout::GENERAL)
+                        .new_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                        .src_queue_family_index(self.compute_queue_family)
+                        .dst_queue_family_index(self.graphics_queue_family)
+                        .image(self.swapchain_images[image_index as usize])
+                        .subresource_range(
+                            ImageSubresourceRange::default()
+                                .aspect_mask(ImageAspectFlags::COLOR)
+                                .base_mip_level(0)
+                                .level_count(1)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )]),
+            );
         }
     }
 
-    pub fn transfer_layout_to_present(&mut self, cmd: CommandBuffer, image_index: u32) {
+    pub fn acquire_swpachain_image_to_present(&mut self, cmd: CommandBuffer, image_index: u32) {
         unsafe {
             self.device.cmd_pipeline_barrier2(
                 cmd,
@@ -1174,7 +1031,7 @@ impl GpuHandler {
                         .old_layout(ImageLayout::GENERAL)
                         .new_layout(ImageLayout::PRESENT_SRC_KHR)
                         .src_queue_family_index(self.compute_queue_family)
-                        .dst_queue_family_index(self.present_queue_family)
+                        .dst_queue_family_index(self.graphics_queue_family)
                         .image(self.swapchain_images[image_index as usize])
                         .subresource_range(
                             ImageSubresourceRange::default()
@@ -1225,12 +1082,8 @@ impl GpuHandler {
             }
             self.device
                 .destroy_command_pool(self.cmd_pool_graphics, None);
-            if let Some(pool) = self.cmd_pool_compute {
-                self.device.destroy_command_pool(pool, None);
-            }
-            if let Some(pool) = self.cmd_pool_present {
-                self.device.destroy_command_pool(pool, None);
-            }
+            self.device
+                .destroy_command_pool(self.cmd_pool_compute, None);
             for image_view in &self.swapchain_image_views {
                 self.device.destroy_image_view(*image_view, None);
             }

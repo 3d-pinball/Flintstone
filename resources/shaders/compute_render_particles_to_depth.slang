@@ -1,7 +1,3 @@
-struct PushData {
-    uint particle_count;
-}
-
 struct UniformVP {
     float4x4 view;
     float4x4 proj;
@@ -13,9 +9,6 @@ struct Particle {
     float4 color;
 }
 
-[[vk::push_constant]]
-ConstantBuffer<PushData> push_data;
-
 [[vk::binding(0, 0)]]
 ConstantBuffer<UniformVP> vp;
 
@@ -23,9 +16,12 @@ ConstantBuffer<UniformVP> vp;
 StructuredBuffer<Particle> particles;
 
 [[vk::binding(0, 2)]]
-Texture2D depth;
+ConstantBuffer<uint> particle_count;
 
 [[vk::binding(0, 3)]]
+Texture2D depth;
+
+[[vk::binding(0, 4)]]
 RWStructuredBuffer<uint64_t> particle_depth;
 
 static const float NEAR = 0.01;
@@ -34,7 +30,7 @@ static const float FAR = 1;
 [compute]
 [numthreads(64, 1, 1)]
 void main(uint3 thread_id: SV_DispatchThreadID) {
-    if (thread_id.x < push_data.particle_count) {
+    if (thread_id.x < particle_count) {
         Particle particle = particles[thread_id.x];
         float3 pos = particle.pos_radius.xyz;
         float radius = particle.pos_radius.w;

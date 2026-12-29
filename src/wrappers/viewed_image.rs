@@ -1,14 +1,14 @@
-use std::cmp::max;
+use crate::vulkan_helper::CallbackCollector;
+use crate::wrappers::gpu_image::GpuImage;
 use ash::Device;
 use ash::vk::{
-    CommandBuffer, ComponentMapping, DescriptorPool, DescriptorSetLayout, Format, Image,
+    CommandBuffer, ComponentMapping, Format, Image,
     ImageAspectFlags, ImageSubresourceRange, ImageUsageFlags, ImageView, ImageViewCreateFlags,
-    ImageViewCreateInfo, ImageViewType, Sampler,
+    ImageViewCreateInfo, ImageViewType,
 };
 use byteorder::{LittleEndian, ReadBytesExt};
 use gpu_allocator::vulkan::Allocator;
-use crate::vulkan_helper::CallbackCollector;
-use crate::wrappers::gpu_image::GpuImage;
+use std::cmp::max;
 
 #[derive(Debug)]
 pub struct ViewedImage {

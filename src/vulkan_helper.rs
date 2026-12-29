@@ -5,15 +5,13 @@ use ash::vk::{
     ComponentMapping, CompositeAlphaFlagsKHR, DebugUtilsMessageSeverityFlagsEXT,
     DebugUtilsMessageTypeFlagsEXT, DebugUtilsMessengerCallbackDataEXT,
     DebugUtilsMessengerCreateInfoEXT, DeviceCreateInfo, DeviceQueueCreateInfo, Extent2D, Fence,
-    FenceCreateFlags, FenceCreateInfo, Format, Image, ImageAspectFlags, ImageCreateFlags,
-    ImageFormatListCreateInfo, ImageFormatProperties2, ImageSubresourceRange, ImageTiling,
-    ImageType, ImageUsageFlags, ImageView, ImageViewCreateFlags, ImageViewCreateInfo,
+    FenceCreateFlags, FenceCreateInfo, Format, Image, ImageAspectFlags,
+    ImageFormatListCreateInfo, ImageSubresourceRange, ImageUsageFlags, ImageView, ImageViewCreateFlags, ImageViewCreateInfo,
     ImageViewType, ImageViewUsageCreateInfo, InstanceCreateInfo, PhysicalDevice,
-    PhysicalDeviceExtendedDynamicStateFeaturesEXT, PhysicalDeviceFeatures, PhysicalDeviceFeatures2,
-    PhysicalDeviceImageFormatInfo2, PhysicalDeviceProperties, PhysicalDeviceProperties2,
+    PhysicalDeviceExtendedDynamicStateFeaturesEXT, PhysicalDeviceFeatures, PhysicalDeviceFeatures2, PhysicalDeviceProperties, PhysicalDeviceProperties2,
     PhysicalDeviceVulkan11Features, PhysicalDeviceVulkan12Features, PhysicalDeviceVulkan13Features,
     PresentModeKHR, Queue, QueueFlags, Semaphore, SemaphoreCreateFlags, SemaphoreCreateInfo,
-    ShaderModule, ShaderModuleCreateInfo, SharingMode, SurfaceFormat2KHR, SurfaceFormatKHR,
+    ShaderModule, ShaderModuleCreateInfo, SharingMode,
     SurfaceKHR, SwapchainCreateFlagsKHR, SwapchainCreateInfoKHR, SwapchainKHR,
 };
 use ash::{Device, Entry, khr, vk};
@@ -22,7 +20,6 @@ use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 use gpu_allocator::{AllocationSizes, AllocatorDebugSettings};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use std::collections::HashMap;
-use std::error::Error;
 use std::ffi::{CStr, c_void};
 
 pub fn create_vulkan(
@@ -116,60 +113,17 @@ unsafe extern "system" fn debug_utils_callback(
 pub fn choose_physical_device(
     vulkan: &ash::Instance,
 ) -> (PhysicalDevice, PhysicalDeviceProperties) {
-    let mut chosen = None;
+    let physical_device = unsafe { vulkan.enumerate_physical_devices().unwrap()[0] };
     let mut props = PhysicalDeviceProperties2::default();
-    for physical_device in unsafe { vulkan.enumerate_physical_devices().unwrap() } {
-        unsafe { vulkan.get_physical_device_properties2(physical_device, &mut props) };
-        let extensions = unsafe {
-            vulkan
-                .enumerate_device_extension_properties(physical_device)
-                .unwrap()
-        };
-        let features_vk10 = PhysicalDeviceFeatures::default();
-        let mut features_vk11 = PhysicalDeviceVulkan11Features::default();
-        let mut features_vk12 = PhysicalDeviceVulkan12Features::default();
-        let mut features_vk13 = PhysicalDeviceVulkan13Features::default();
-        let mut features_extended_dynamic_state =
-            PhysicalDeviceExtendedDynamicStateFeaturesEXT::default();
-        let mut features = PhysicalDeviceFeatures2::default()
-            .features(features_vk10)
-            .push_next(&mut features_vk11)
-            .push_next(&mut features_vk12)
-            .push_next(&mut features_vk13)
-            .push_next(&mut features_extended_dynamic_state);
-        unsafe { vulkan.get_physical_device_features2(physical_device, &mut features) };
-        if props.properties.api_version < vk::API_VERSION_1_3
-            || !extensions.iter().any(|e| unsafe {
-                CStr::from_ptr(e.extension_name.as_ptr()) == vk::KHR_SWAPCHAIN_NAME
-            })
-            || !(features.features.sampler_anisotropy == vk::TRUE
-                && features.features.shader_int64 == vk::TRUE
-                && features_vk11.shader_draw_parameters == vk::TRUE
-                && features_vk12.buffer_device_address == vk::TRUE
-                && features_vk12.shader_buffer_int64_atomics == vk::TRUE
-                && features_vk13.dynamic_rendering == vk::TRUE
-                && features_vk13.synchronization2 == vk::TRUE
-                && features_vk13.inline_uniform_block == vk::TRUE
-                && features_extended_dynamic_state.extended_dynamic_state == vk::TRUE)
-        {
-            continue;
-        };
-        chosen = Some(physical_device);
-        println!(
-            "Chosen physical device: {:?}",
-            props
-                .properties
-                .device_name_as_c_str()
-                .unwrap_or(c"Device name error"),
-        );
-        // dbg!("{:?}", props);
-    }
-    (
-        chosen
-            .ok_or("Failed to found a suitable physical device")
-            .unwrap(),
-        props.properties,
-    )
+    unsafe { vulkan.get_physical_device_properties2(physical_device, &mut props) };
+    println!(
+        "Chosen physical device: {:?}",
+        props
+            .properties
+            .device_name_as_c_str()
+            .unwrap_or(c"Device name error"),
+    );
+    (physical_device, props.properties)
 }
 
 pub fn create_device(
@@ -179,10 +133,8 @@ pub fn create_device(
     surface: SurfaceKHR,
     needs_transfer_queue: bool,
     needs_compute_queue: bool,
-    use_graphics_queue_compute: bool,
 ) -> (
     Device,
-    (Queue, u32),
     (Queue, u32),
     Option<(Queue, u32)>,
     Option<(Queue, u32)>,
@@ -192,11 +144,9 @@ pub fn create_device(
     // dbg!(&queue_family_props);
 
     let mut graphics_index = None;
-    let mut present_index = None;
     let mut transfer_index = None;
     let mut compute_index = None;
     let mut graphics_max_score = 0;
-    let mut present_max_score = 0;
     let mut transfer_max_score = 0;
     let mut compute_max_score = 0;
     for prop in queue_family_props.iter().enumerate() {
@@ -208,21 +158,13 @@ pub fn create_device(
                 .get_physical_device_surface_support(physical_device, prop.0 as u32, surface)
                 .unwrap()
         };
-        if prop.1.queue_flags.contains(QueueFlags::GRAPHICS) && graphics_index.is_none() {
+        if prop.1.queue_flags.contains(QueueFlags::GRAPHICS) && present && graphics_index.is_none()
+        {
             let mut graphics_score = 1;
-            if present {
-                graphics_score += 1;
-            }
             if graphics_score > graphics_max_score {
                 graphics_index = Some(prop.0);
                 graphics_max_score = graphics_score;
-                if present {
-                    present_index = Some(prop.0);
-                    present_max_score = 1;
-                }
             }
-        } else if present && present_max_score < 1 {
-            present_index = Some(prop.0);
         }
         if prop.1.queue_flags.contains(QueueFlags::TRANSFER) {
             let mut transfer_score = 3;
@@ -240,11 +182,7 @@ pub fn create_device(
         if prop.1.queue_flags.contains(QueueFlags::COMPUTE) {
             let mut compute_score = 2;
             if prop.1.queue_flags.contains(QueueFlags::GRAPHICS) {
-                if use_graphics_queue_compute {
-                    compute_score += 1;
-                } else {
-                    compute_score -= 1;
-                }
+                compute_score -= 1;
             }
             if compute_score > compute_max_score {
                 compute_max_score = compute_score;
@@ -254,7 +192,6 @@ pub fn create_device(
     }
     let graphics_queue_family_index =
         graphics_index.expect("No graphics queue family found") as u32;
-    let present_queue_family_index = present_index.expect("No present queue family found") as u32;
     let transfer_queue_family_index = if needs_transfer_queue {
         transfer_index.expect("No transfer queue family found") as u32
     } else {
@@ -266,7 +203,7 @@ pub fn create_device(
         0
     };
 
-    let mut v = vec![graphics_queue_family_index, present_queue_family_index];
+    let mut v = vec![graphics_queue_family_index];
     if needs_transfer_queue {
         v.push(transfer_queue_family_index);
     }
@@ -327,18 +264,21 @@ pub fn create_device(
     for index in v {
         map.insert(index, unsafe { device.get_device_queue(index, 0) });
     }
-
+    println!(
+        "Chosen graphics queue family: {}",
+        graphics_queue_family_index
+    );
     (
         device,
         (
             *map.get(&graphics_queue_family_index).unwrap(),
             graphics_queue_family_index,
         ),
-        (
-            *map.get(&present_queue_family_index).unwrap(),
-            present_queue_family_index,
-        ),
         if needs_transfer_queue {
+            println!(
+                "Chosen transfer queue family: {}",
+                transfer_queue_family_index
+            );
             Some((
                 *map.get(&transfer_queue_family_index).unwrap(),
                 transfer_queue_family_index,
@@ -347,6 +287,10 @@ pub fn create_device(
             None
         },
         if needs_compute_queue {
+            println!(
+                "Chosen compute queue family: {}",
+                compute_queue_family_index
+            );
             Some((
                 *map.get(&compute_queue_family_index).unwrap(),
                 compute_queue_family_index,
